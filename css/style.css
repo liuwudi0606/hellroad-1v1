@@ -433,6 +433,10 @@ body {
   gap: 6px;
 }
 
+.chat-fab[hidden] {
+  display: none !important;
+}
+
 .chat-scrim {
   position: fixed;
   inset: 0;
@@ -1086,8 +1090,12 @@ button.seat-back {
     display: flex;
   }
 
-  .chat-fab {
+  .chat-fab:not([hidden]) {
     display: inline-flex !important;
+  }
+
+  .chat-fab[hidden] {
+    display: none !important;
   }
 
   .chat-fab .chat-badge[hidden] {
