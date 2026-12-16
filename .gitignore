@@ -1,0 +1,10 @@
+.DS_Store
+Thumbs.db
+*.log
+__pycache__/
+_frames/
+.vscode/
+.idea/
+*.mp4
+*.mov
+screenshot_*.mp4

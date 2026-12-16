@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#12141a" />
+    <title>地狱上班路 · 1v1</title>
+    <link rel="stylesheet" href="css/style.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <h1>地狱上班路 · 1v1</h1>
+        <div class="meta">
+          <span id="seedLabel"></span>
+          <span id="metaFill"></span>
+        </div>
+      </header>
+
+      <div id="statusBar" class="status-bar" aria-live="polite">
+        <span id="statusWho" class="status-who">—</span>
+        <span id="statusAction" class="status-action">准备开始</span>
+      </div>
+
+      <aside class="panel" id="panel-red">
+        <div class="turn-badge" hidden>请操作</div>
+        <div class="avatar">红</div>
+        <div class="name">红方</div>
+        <div class="time" id="time-red">01:00</div>
+        <div class="escapes">逃脱 <span id="escapes-red">0 / 3</span></div>
+        <div class="panel-task" id="task-red"></div>
+      </aside>
+
+      <main id="boardWrap">
+        <div id="board" aria-label="棋盘"></div>
+      </main>
+
+      <aside class="panel" id="panel-yellow">
+        <div class="turn-badge" hidden>请操作</div>
+        <div class="avatar">黄</div>
+        <div class="name">黄方</div>
+        <div class="time" id="time-yellow">01:00</div>
+        <div class="escapes">逃脱 <span id="escapes-yellow">0 / 3</span></div>
+        <div class="panel-task" id="task-yellow"></div>
+      </aside>
+
+      <footer class="footer">
+        <div id="hint">准备开始</div>
+        <div class="actions">
+          <button id="btnNew">新对局</button>
+        </div>
+      </footer>
+    </div>
+
+    <div id="overlay"></div>
+    <div id="toast" hidden></div>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>

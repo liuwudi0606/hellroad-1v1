@@ -1,0 +1,535 @@
+/**
+ * 受控随机布局生成器
+ *
+ * 1. 14×14；中心 6×6 内随机生成 8 个不重叠落点。
+ * 2. 圆形死障碍固定 4 个且分散（互不挨着）；不上最外两圈、不进中心。
+ * 3. 中立车禁止进中心 6×6；数量固定贴近原版密度：
+ *    2 格车 30 + 3 格车 14 = 44 辆（约占外围可放区一半以上）。
+ * 4. 四边留空；撤中立后 8 落点仍可仅靠障碍滑到边缘。
+ * 5. 多数落点无法一步逃出。
+ */
+
+export const BOARD_SIZE = 14;
+
+/** 中心 6×6：行列 4～9 */
+export const CENTER = Object.freeze({ r0: 4, c0: 4, r1: 9, c1: 9 });
+
+export function cellsOf(piece) {
+  const cells = [];
+  for (let i = 0; i < piece.len; i++) {
+    cells.push(
+      piece.orient === "H"
+        ? { r: piece.r, c: piece.c + i }
+        : { r: piece.r + i, c: piece.c }
+    );
+  }
+  return cells;
+}
+
+export function inBounds(r, c) {
+  return r >= 0 && r < BOARD_SIZE && c >= 0 && c < BOARD_SIZE;
+}
+
+export function isCenter(r, c) {
+  return (
+    r >= CENTER.r0 && r <= CENTER.r1 && c >= CENTER.c0 && c <= CENTER.c1
+  );
+}
+
+export function isEdge(r, c) {
+  return r === 0 || c === 0 || r === BOARD_SIZE - 1 || c === BOARD_SIZE - 1;
+}
+
+function isOuterRing(r, c) {
+  return r <= 1 || c <= 1 || r >= BOARD_SIZE - 2 || c >= BOARD_SIZE - 2;
+}
+
+function randInt(rng, a, b) {
+  return a + Math.floor(rng() * (b - a + 1));
+}
+
+function shuffle(rng, arr) {
+  const a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/** mulberry32 */
+export function makeRng(seed) {
+  let t = seed >>> 0;
+  return function rng() {
+    t += 0x6d2b79f5;
+    let r = Math.imul(t ^ (t >>> 15), 1 | t);
+    r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function emptyOcc() {
+  return Array.from({ length: BOARD_SIZE }, () =>
+    Array(BOARD_SIZE).fill(null)
+  );
+}
+
+function markCells(occ, cells, id) {
+  for (const { r, c } of cells) {
+    if (!inBounds(r, c) || occ[r][c] != null) return false;
+  }
+  for (const { r, c } of cells) occ[r][c] = id;
+  return true;
+}
+
+function countOccupied(occ) {
+  let n = 0;
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) if (occ[r][c] != null) n++;
+  }
+  return n;
+}
+
+function freeOnEdge(occ, edge) {
+  let n = 0;
+  if (edge === "top") {
+    for (let c = 0; c < BOARD_SIZE; c++) if (occ[0][c] == null) n++;
+  } else if (edge === "bottom") {
+    for (let c = 0; c < BOARD_SIZE; c++) if (occ[BOARD_SIZE - 1][c] == null) n++;
+  } else if (edge === "left") {
+    for (let r = 0; r < BOARD_SIZE; r++) if (occ[r][0] == null) n++;
+  } else {
+    for (let r = 0; r < BOARD_SIZE; r++) if (occ[r][BOARD_SIZE - 1] == null) n++;
+  }
+  return n;
+}
+
+function pieceFromSlot(slot, id) {
+  return { id, r: slot.r, c: slot.c, len: 2, orient: slot.orient };
+}
+
+/** 中心 6×6 内所有合法 2 格落点候选 */
+function slotCandidates() {
+  const list = [];
+  for (let r = CENTER.r0; r <= CENTER.r1; r++) {
+    for (let c = CENTER.c0; c <= CENTER.c1 - 1; c++) {
+      list.push({ r, c, orient: "H" });
+    }
+  }
+  for (let r = CENTER.r0; r <= CENTER.r1 - 1; r++) {
+    for (let c = CENTER.c0; c <= CENTER.c1; c++) {
+      list.push({ r, c, orient: "V" });
+    }
+  }
+  return list;
+}
+
+/**
+ * 在中心 6×6 随机挑 8 个不重叠落点（横竖都有）
+ */
+export function generateStartSlots(rng) {
+  for (let tryN = 0; tryN < 80; tryN++) {
+    const occ = emptyOcc();
+    const picked = [];
+    const cands = shuffle(rng, slotCandidates());
+    for (const cand of cands) {
+      if (picked.length >= 8) break;
+      const id = `slot-${picked.length}`;
+      const piece = { id, r: cand.r, c: cand.c, len: 2, orient: cand.orient };
+      if (!markCells(occ, cellsOf(piece), id)) continue;
+      picked.push({
+        id: picked.length,
+        r: cand.r,
+        c: cand.c,
+        orient: cand.orient,
+      });
+    }
+    if (picked.length < 8) continue;
+    const h = picked.filter((s) => s.orient === "H").length;
+    const v = picked.length - h;
+    // 至少各 2 个朝向，避免全横/全竖太单调
+    if (h < 2 || v < 2) continue;
+    return picked;
+  }
+  // 保底：环状固定（仍保证 8 个）
+  return [
+    { id: 0, r: 4, c: 5, orient: "H" },
+    { id: 1, r: 4, c: 7, orient: "H" },
+    { id: 2, r: 5, c: 4, orient: "V" },
+    { id: 3, r: 5, c: 9, orient: "V" },
+    { id: 4, r: 7, c: 4, orient: "V" },
+    { id: 5, r: 7, c: 9, orient: "V" },
+    { id: 6, r: 9, c: 5, orient: "H" },
+    { id: 7, r: 9, c: 7, orient: "H" },
+  ];
+}
+
+function canReachEdge(piece, barrierSet) {
+  const key = (r, c) => r * BOARD_SIZE + c;
+  const onEdge = (pr, pc) => {
+    for (let i = 0; i < piece.len; i++) {
+      const r = piece.orient === "H" ? pr : pr + i;
+      const c = piece.orient === "H" ? pc + i : pc;
+      if (isEdge(r, c)) return true;
+    }
+    return false;
+  };
+
+  const dirs =
+    piece.orient === "H"
+      ? [
+          [0, -1],
+          [0, 1],
+        ]
+      : [
+          [-1, 0],
+          [1, 0],
+        ];
+
+  const seen = new Set([key(piece.r, piece.c)]);
+  const q = [{ r: piece.r, c: piece.c }];
+
+  while (q.length) {
+    const cur = q.shift();
+    if (onEdge(cur.r, cur.c)) return true;
+
+    for (const [dr, dc] of dirs) {
+      let r = cur.r;
+      let c = cur.c;
+      let last = null;
+      while (true) {
+        const nr = r + dr;
+        const nc = c + dc;
+        let fits = true;
+        for (let i = 0; i < piece.len; i++) {
+          const cr = piece.orient === "H" ? nr : nr + i;
+          const cc = piece.orient === "H" ? nc + i : nc;
+          if (!inBounds(cr, cc) || barrierSet.has(key(cr, cc))) {
+            fits = false;
+            break;
+          }
+        }
+        if (!fits) break;
+        r = nr;
+        c = nc;
+        last = { r, c };
+      }
+      if (!last) continue;
+      const k = key(last.r, last.c);
+      if (!seen.has(k)) {
+        seen.add(k);
+        q.push(last);
+      }
+    }
+  }
+  return false;
+}
+
+function canEscapeInOneSlide(piece, occ) {
+  const dirs =
+    piece.orient === "H"
+      ? [
+          [0, -1],
+          [0, 1],
+        ]
+      : [
+          [-1, 0],
+          [1, 0],
+        ];
+
+  for (const [dr, dc] of dirs) {
+    let r = piece.r;
+    let c = piece.c;
+    let moved = false;
+    while (true) {
+      const nr = r + dr;
+      const nc = c + dc;
+      let fits = true;
+      for (let i = 0; i < piece.len; i++) {
+        const cr = piece.orient === "H" ? nr : nr + i;
+        const cc = piece.orient === "H" ? nc + i : nc;
+        if (!inBounds(cr, cc)) {
+          fits = false;
+          break;
+        }
+        const owner = occ[cr][cc];
+        if (owner != null && owner !== piece.id) {
+          fits = false;
+          break;
+        }
+      }
+      if (!fits) break;
+      r = nr;
+      c = nc;
+      moved = true;
+    }
+    if (!moved) continue;
+    for (let i = 0; i < piece.len; i++) {
+      const cr = piece.orient === "H" ? r : r + i;
+      const cc = piece.orient === "H" ? c + i : c;
+      if (isEdge(cr, cc)) return true;
+    }
+  }
+  return false;
+}
+
+function tryPlaceBarrier(rng, occ, barriers, id) {
+  for (let attempt = 0; attempt < 40; attempt++) {
+    const r = randInt(rng, 2, BOARD_SIZE - 3);
+    const c = randInt(rng, 2, BOARD_SIZE - 3);
+    if (isCenter(r, c)) continue;
+    if (occ[r][c] != null) continue;
+    // 圆形死障碍彼此至少隔 3 格，避免扎堆
+    let tooClose = false;
+    for (const b of barriers) {
+      if (Math.abs(b.r - r) + Math.abs(b.c - c) < 3) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+    occ[r][c] = id;
+    barriers.push({ id, r, c });
+    return true;
+  }
+  return false;
+}
+
+/** 原版观感：固定中立车数量与车长配比 */
+export const NEUTRAL_FIXED = Object.freeze({
+  len2: 30,
+  len3: 14, // 合计 44
+});
+
+function allNeutralCandidates(len) {
+  const list = [];
+  // 横
+  for (let r = 0; r < BOARD_SIZE; r++) {
+    for (let c = 0; c <= BOARD_SIZE - len; c++) {
+      const piece = { r, c, len, orient: "H" };
+      if (cellsOf(piece).some((p) => isCenter(p.r, p.c))) continue;
+      list.push({ r, c, orient: "H", len });
+    }
+  }
+  // 竖
+  for (let r = 0; r <= BOARD_SIZE - len; r++) {
+    for (let c = 0; c < BOARD_SIZE; c++) {
+      const piece = { r, c, len, orient: "V" };
+      if (cellsOf(piece).some((p) => isCenter(p.r, p.c))) continue;
+      list.push({ r, c, orient: "V", len });
+    }
+  }
+  return list;
+}
+
+/** 按固定数量贪心放置；返回是否凑够 */
+function placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan) {
+  const order = [];
+  for (let i = 0; i < plan.len2; i++) order.push(2);
+  for (let i = 0; i < plan.len3; i++) order.push(3);
+  // 先放大的，减少碎空间导致放不下
+  order.sort((a, b) => b - a);
+  // 轻微打乱同车长顺序
+  const big = order.filter((x) => x === 3);
+  const small = order.filter((x) => x === 2);
+  const seq = [...shuffle(rng, big), ...shuffle(rng, small)];
+
+  for (const len of seq) {
+    const cands = shuffle(rng, allNeutralCandidates(len));
+    let placed = false;
+    for (const cand of cands) {
+      const id = `N${nextIdRef.v++}`;
+      const piece = {
+        id,
+        type: "neutral",
+        r: cand.r,
+        c: cand.c,
+        len,
+        orient: cand.orient,
+      };
+      if (!markCells(occ, cellsOf(piece), id)) continue;
+      neutrals.push(piece);
+      placed = true;
+      break;
+    }
+    if (!placed) return false;
+  }
+  return true;
+}
+
+function tryPlaceNeutral(rng, occ, neutrals, id, len) {
+  const orient = rng() < 0.5 ? "H" : "V";
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const maxR = orient === "H" ? BOARD_SIZE - 1 : BOARD_SIZE - len;
+    const maxC = orient === "H" ? BOARD_SIZE - len : BOARD_SIZE - 1;
+    const r = randInt(rng, 0, maxR);
+    const c = randInt(rng, 0, maxC);
+    const piece = { id, type: "neutral", r, c, len, orient };
+    const cells = cellsOf(piece);
+    if (cells.some((p) => isCenter(p.r, p.c))) continue;
+    if (!markCells(occ, cells, id)) continue;
+    neutrals.push(piece);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * @param {number} [seed]
+ */
+export function generateLayout(seed = (Math.random() * 2 ** 32) >>> 0) {
+  let lastErr = "unknown";
+
+  // soft 仅在固定数量放不下时略减，仍尽量贴近原版
+  const plans = [
+    { ...NEUTRAL_FIXED },
+    { len2: 28, len3: 12 },
+    { len2: 26, len3: 10 },
+  ];
+
+  for (let soft = 0; soft < plans.length; soft++) {
+    const plan = plans[soft];
+    const need = plan.len2 + plan.len3;
+    const minHardSlots = Math.max(4, 6 - soft);
+    const edgeFreeMin = Math.max(3, 4 - soft);
+
+    for (let attempt = 0; attempt < 80; attempt++) {
+      const rng = makeRng((seed + soft * 10007 + attempt * 9176) >>> 0);
+      const slots = generateStartSlots(rng);
+      const occ = emptyOcc();
+      const barriers = [];
+      const neutrals = [];
+      const nextIdRef = { v: 1 };
+
+      for (const slot of slots) {
+        const p = pieceFromSlot(slot, `slot-${slot.id}`);
+        markCells(occ, cellsOf(p), p.id);
+      }
+
+      // 圆形死障碍：固定 4 个，分散
+      let barrierOk = true;
+      for (let i = 0; i < 4; i++) {
+        if (!tryPlaceBarrier(rng, occ, barriers, `B${nextIdRef.v++}`)) {
+          barrierOk = false;
+          break;
+        }
+      }
+      if (!barrierOk || barriers.length !== 4) {
+        lastErr = `barriers ${barriers.length}`;
+        continue;
+      }
+
+      if (!placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan)) {
+        lastErr = `neutrals place fail need=${need}`;
+        continue;
+      }
+      if (neutrals.length !== need) {
+        lastErr = `neutrals ${neutrals.length}/${need}`;
+        continue;
+      }
+
+      const fill = countOccupied(occ) / (BOARD_SIZE * BOARD_SIZE);
+
+      const edges = ["top", "bottom", "left", "right"];
+      if (edges.some((e) => freeOnEdge(occ, e) < edgeFreeMin)) {
+        lastErr = "edge sealed";
+        continue;
+      }
+
+      const barrierSet = new Set(
+        barriers.map((b) => b.r * BOARD_SIZE + b.c)
+      );
+      let allReach = true;
+      for (const slot of slots) {
+        const p = { r: slot.r, c: slot.c, len: 2, orient: slot.orient };
+        if (!canReachEdge(p, barrierSet)) {
+          allReach = false;
+          break;
+        }
+      }
+      if (!allReach) {
+        lastErr = "unreachable vs barriers";
+        continue;
+      }
+
+      let hard = 0;
+      for (const slot of slots) {
+        const p = pieceFromSlot(slot, `slot-${slot.id}`);
+        if (!canEscapeInOneSlide(p, occ)) hard++;
+      }
+      if (hard < minHardSlots) {
+        lastErr = `too easy hard=${hard}`;
+        continue;
+      }
+
+      return {
+        seed: (seed + soft * 10007 + attempt * 9176) >>> 0,
+        slots,
+        barriers,
+        neutrals,
+        meta: {
+          fill: Number(fill.toFixed(3)),
+          barriers: barriers.length,
+          neutrals: neutrals.length,
+          hardSlots: hard,
+          soft,
+          attempts: attempt + 1,
+        },
+      };
+    }
+  }
+
+  return fallbackLayout(seed, lastErr);
+}
+
+function fallbackLayout(seed, reason) {
+  const rng = makeRng(seed ^ 0xa5a5a5a5);
+  const slots = generateStartSlots(rng);
+  const occ = emptyOcc();
+  for (const slot of slots) {
+    markCells(
+      occ,
+      cellsOf(pieceFromSlot(slot, `slot-${slot.id}`)),
+      `slot-${slot.id}`
+    );
+  }
+  const barriers = [];
+  const neutrals = [];
+  const nextIdRef = { v: 1 };
+  for (let i = 0; i < 4; i++) {
+    tryPlaceBarrier(rng, occ, barriers, `B${nextIdRef.v++}`);
+  }
+  const plan = { len2: 26, len3: 10 };
+  if (!placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan)) {
+    // 最后再随机补
+    while (neutrals.length < 30) {
+      if (
+        !tryPlaceNeutral(
+          rng,
+          occ,
+          neutrals,
+          `N${nextIdRef.v++}`,
+          rng() < 0.7 ? 2 : 3
+        )
+      ) {
+        break;
+      }
+    }
+  }
+  return {
+    seed,
+    slots,
+    barriers,
+    neutrals,
+    meta: {
+      fill: countOccupied(occ) / (BOARD_SIZE * BOARD_SIZE),
+      barriers: barriers.length,
+      neutrals: neutrals.length,
+      hardSlots: -1,
+      soft: 99,
+      attempts: 0,
+      fallback: true,
+      reason,
+    },
+  };
+}
