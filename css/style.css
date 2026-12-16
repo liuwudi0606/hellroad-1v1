@@ -405,6 +405,21 @@ body {
   filter: brightness(1.15);
 }
 
+.slot-btn.preview {
+  cursor: default;
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.slot-btn.filled {
+  border-style: solid;
+  border-color: rgba(255, 255, 255, 0.22);
+  background: transparent;
+  opacity: 0.35;
+  pointer-events: none;
+  z-index: 1;
+}
+
 @keyframes pulse {
   50% {
     background: rgba(108, 182, 255, 0.55);
@@ -412,38 +427,76 @@ body {
 }
 
 .chat-panel {
-  position: fixed;
-  left: 50%;
-  bottom: max(52px, calc(env(safe-area-inset-bottom) + 48px));
-  transform: translateX(-50%);
-  width: min(520px, calc(100vw - 16px));
+  grid-column: 1 / -1;
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 8px 10px;
+  gap: 0;
   border-radius: 12px;
-  background: rgba(14, 18, 28, 0.94);
+  background: rgba(14, 18, 28, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.12);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
-  max-height: 148px;
-  z-index: 35;
+  overflow: hidden;
+  z-index: 5;
+  position: relative;
 }
 
 .chat-panel[hidden] {
   display: none !important;
 }
 
-.chat-head {
-  font-size: 0.78rem;
+.chat-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  border: none;
+  border-radius: 0;
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
+  padding: 10px 12px;
+  font-size: 0.9rem;
   font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-toggle:hover {
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.chat-badge {
+  min-width: 1.25rem;
+  height: 1.25rem;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #102038;
+  font-size: 0.75rem;
+  font-weight: 800;
+  display: inline-grid;
+  place-items: center;
+}
+
+.chat-caret {
+  margin-left: auto;
   color: var(--muted);
-  letter-spacing: 0.04em;
+  font-size: 0.85rem;
+}
+
+.chat-body {
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.chat-panel.open .chat-body {
+  display: flex;
 }
 
 .chat-log {
-  flex: 1;
-  min-height: 52px;
-  max-height: 72px;
+  min-height: 48px;
+  max-height: 88px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -827,12 +880,11 @@ button.seat-back {
   }
 
   .chat-panel {
-    bottom: max(56px, calc(env(safe-area-inset-bottom) + 52px));
-    max-height: 132px;
+    grid-column: 1 / -1;
   }
 
   .chat-log {
-    max-height: 56px;
+    max-height: 72px;
   }
 
   .topbar {

@@ -7,7 +7,6 @@ import {
   applyMove,
   canControl,
   createMatch,
-  emptySlots,
   legalMovesFor,
   placeSetupCar,
   setupActor,
@@ -206,6 +205,44 @@ function clearChat() {
 function setChatVisible(on) {
   if (!chatPanelEl) return;
   chatPanelEl.hidden = !on;
+  if (!on) {
+    chatPanelEl.classList.remove("open");
+    const badge = $("#chatBadge");
+    if (badge) {
+      badge.hidden = true;
+      badge.textContent = "0";
+    }
+    const toggle = $("#btnChatToggle");
+    if (toggle) toggle.setAttribute("aria-expanded", "false");
+  }
+}
+
+function setChatOpen(open) {
+  if (!chatPanelEl || chatPanelEl.hidden) return;
+  chatPanelEl.classList.toggle("open", !!open);
+  const toggle = $("#btnChatToggle");
+  if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
+  const caret = chatPanelEl.querySelector(".chat-caret");
+  if (caret) caret.textContent = open ? "▾" : "▴";
+  if (open) {
+    const badge = $("#chatBadge");
+    if (badge) {
+      badge.hidden = true;
+      badge.textContent = "0";
+    }
+    renderChatLog();
+    chatInputEl?.focus?.();
+  }
+}
+
+function bumpChatBadge() {
+  if (!chatPanelEl || chatPanelEl.hidden) return;
+  if (chatPanelEl.classList.contains("open")) return;
+  const badge = $("#chatBadge");
+  if (!badge) return;
+  const n = (Number(badge.textContent) || 0) + 1;
+  badge.textContent = String(Math.min(99, n));
+  badge.hidden = false;
 }
 
 function renderChatLog() {
@@ -247,6 +284,7 @@ function onNetChat(msg) {
   if (!msg || msg.type !== "chat") return;
   if (msg.id && localChatIds.has(msg.id)) return;
   pushChatMessage(msg, false);
+  bumpChatBadge();
   const preview = String(msg.text || "").slice(0, 16);
   showToast(`${msg.name || "对方"}：${preview}`);
 }
@@ -518,22 +556,35 @@ function renderBoard() {
   frame.style.height = `${(CENTER.r1 - CENTER.r0 + 1) * size}px`;
   boardEl.appendChild(frame);
 
-  const allowSetup = state.phase === "setup" && canActNow() && !animating;
-  if (allowSetup) {
+  // 布置阶段：双方都能看见全部 8 个落点；只有轮到自己才能点
+  if (state.phase === "setup" && state.slots?.length) {
     const owner = setupOwner(state);
-    for (const slot of emptySlots(state)) {
-      const mark = document.createElement("button");
-      mark.type = "button";
-      mark.className = `slot-btn ${owner}`;
+    const canPlace = canActNow() && !animating;
+    for (const slot of state.slots) {
+      const filled = !!state.setup?.placed?.[slot.id];
+      const interactive = canPlace && !filled;
+      const mark = document.createElement(interactive ? "button" : "div");
+      if (interactive) mark.type = "button";
+      mark.className = `slot-btn ${filled ? "filled" : owner}${
+        interactive ? "" : " preview"
+      }`;
       mark.style.left = `${slot.c * size}px`;
       mark.style.top = `${slot.r * size}px`;
       const w = slot.orient === "H" ? 2 : 1;
       const h = slot.orient === "V" ? 2 : 1;
       mark.style.width = `${w * size}px`;
       mark.style.height = `${h * size}px`;
-      mark.title = `放置${TEAMS[owner].name}车辆`;
-      mark.textContent = "＋";
-      mark.addEventListener("click", () => onPlaceSlot(slot.id));
+      if (filled) {
+        mark.title = "已放置";
+        mark.textContent = "";
+      } else if (interactive) {
+        mark.title = `放置${TEAMS[owner].name}车辆`;
+        mark.textContent = "＋";
+        mark.addEventListener("click", () => onPlaceSlot(slot.id));
+      } else {
+        mark.title = "等待对方选择落点";
+        mark.textContent = "·";
+      }
       boardEl.appendChild(mark);
     }
   }
@@ -1520,6 +1571,11 @@ function bindChrome() {
     sendChatText(chatInputEl.value);
     chatInputEl.value = "";
     chatInputEl.focus();
+  });
+  $("#btnChatToggle")?.addEventListener("click", () => {
+    if (!chatPanelEl || chatPanelEl.hidden) return;
+    Audio.play("click");
+    setChatOpen(!chatPanelEl.classList.contains("open"));
   });
   boardEl.addEventListener("click", () => {
     if (animating || !canActNow()) return;
