@@ -1624,9 +1624,11 @@ function showResult() {
       showOnlineSeat();
     } else if (net.role === "guest") {
       net.session.sendCommand({ type: "rematch" });
-      showGuestWaiting();
-      const sub = $("#lobbyStatus") || overlayEl.querySelector(".sub");
-      if (sub) sub.textContent = "已请求再来一局，等待房主开始…";
+      showGuestWaiting({
+        title: "已请求再来一局",
+        detail: "等待房主选择先手…",
+        showBoard: false,
+      });
     } else {
       showSeat();
     }
