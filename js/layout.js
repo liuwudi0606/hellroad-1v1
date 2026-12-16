@@ -10,7 +10,8 @@
  * 6. 禁止死锁开局：
  *    - 硬夹：两端被障碍/同向车/边界贴住
  *    - 更严：任一落点/中立车开局必须至少有一格可滑（含十字挡死）
- *    - 冻结传播：把「当前不可动」的车当墙，若落点因此被冻住则丢弃
+ *    - 中心门口十字向钉死；同轨同向永久封死（同列上下竖中立夹竖车等）
+ *    - 冻结传播：不可动十字向车也当墙
  */
 
 export const BOARD_SIZE = 14;
@@ -409,7 +410,7 @@ export function canPieceSlide(piece, occ) {
 /**
  * 中心出口被钉死：横落点所在行，中心左右门外侧格子都被竖车/障碍堵住；
  * 竖落点同理（上下门外被横车/障碍堵住）。
- * → 对应你打勾的「中心左右两个竖向中立车」夹死横车出路。
+ * → 「中心左右两个竖向中立」夹死横车出路。
  */
 function hasPinnedCenterGates(slots, occ, idMap) {
   for (const slot of slots) {
@@ -438,22 +439,50 @@ function hasPinnedCenterGates(slots, occ, idMap) {
   return false;
 }
 
+/** 同轨：横车同行 / 竖车同列（同向车永远无法互相穿过） */
+function sharesTrack(a, b) {
+  if (a.orient !== b.orient) return false;
+  return a.orient === "H" ? a.r === b.r : a.c === b.c;
+}
+
 /**
- * 把不可动车也当成墙，落点仍须能滑到边缘（可动中立视为可清走）。
+ * 落点逃逸墙：障碍 + 同轨同向车（永久挡）+ 当前冻住的十字向车。
+ * 同列上下竖中立夹死竖落点，就靠「同轨同向」抓出来。
  */
-function hasUnescapableSlots(slots, barriers, neutrals, occ) {
+function escapeWallForSlot(slot, slots, barriers, neutrals, occ) {
   const wall = new Set();
-  for (const b of barriers) wall.add(b.r * BOARD_SIZE + b.c);
+  const add = (r, c) => wall.add(r * BOARD_SIZE + c);
+
+  for (const b of barriers) add(b.r, b.c);
+
   for (const n of neutrals) {
-    if (canPieceSlide(n, occ)) continue;
-    for (const cell of cellsOf(n)) wall.add(cell.r * BOARD_SIZE + cell.c);
+    if (n.orient === slot.orient && sharesTrack(slot, n)) {
+      for (const cell of cellsOf(n)) add(cell.r, cell.c);
+      continue;
+    }
+    if (!canPieceSlide(n, occ)) {
+      for (const cell of cellsOf(n)) add(cell.r, cell.c);
+    }
   }
-  for (const s of slots) {
-    const p = pieceFromSlot(s, `slot-${s.id}`);
-    if (canPieceSlide(p, occ)) continue;
-    for (const cell of cellsOf(p)) wall.add(cell.r * BOARD_SIZE + cell.c);
+
+  for (const other of slots) {
+    if (other.id === slot.id) continue;
+    const p = pieceFromSlot(other, `slot-${other.id}`);
+    if (other.orient === slot.orient && sharesTrack(slot, other)) {
+      for (const cell of cellsOf(p)) add(cell.r, cell.c);
+      continue;
+    }
+    if (!canPieceSlide(p, occ)) {
+      for (const cell of cellsOf(p)) add(cell.r, cell.c);
+    }
   }
+  return wall;
+}
+
+/** 任一落点在「同轨永久挡 + 冻住墙」下仍到不了边缘 */
+function hasUnescapableSlots(slots, barriers, neutrals, occ) {
   for (const s of slots) {
+    const wall = escapeWallForSlot(s, slots, barriers, neutrals, occ);
     const p = { r: s.r, c: s.c, len: 2, orient: s.orient };
     if (!canReachEdge(p, wall)) return true;
   }
@@ -464,8 +493,8 @@ function hasUnescapableSlots(slots, barriers, neutrals, occ) {
  * 开局死锁判定（严格）：
  * 1) 硬夹：两端障碍/同向/边界
  * 2) 软死：任一落点或中立车当前 0 步可滑
- * 3) 中心左右/上下出口同时被十字向车钉住（你标的那种）
- * 4) 去掉可动车后，落点仍到不了边缘（出口被冻住的车封死）
+ * 3) 中心左右/上下出口同时被十字向车钉住
+ * 4) 同轨同向永久封死（竖落点被同列上下竖中立夹死等）+ 冻住墙传播
  */
 export function hasDeadlockLayout(slots, barriers, neutrals, occ) {
   const idMap = buildIdMap(slots, barriers, neutrals);
