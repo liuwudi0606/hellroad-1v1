@@ -711,7 +711,7 @@ button {
   cursor: pointer;
 }
 
-button:hover:not(:disabled) {
+button:hover:not(:disabled):not(.piece):not(.slot-btn):not(.dest) {
   background: rgba(255, 255, 255, 0.12);
 }
 
