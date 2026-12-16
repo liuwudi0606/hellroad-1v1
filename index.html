@@ -71,12 +71,17 @@
       <footer class="footer">
         <div id="hint">准备开始</div>
         <div class="actions">
+          <button id="btnChatFab" class="chat-fab" type="button" hidden>
+            聊天
+            <span id="chatFabBadge" class="chat-badge" hidden>0</span>
+          </button>
           <button id="btnQuit" type="button">退出</button>
           <button id="btnNew" type="button">回首页</button>
         </div>
       </footer>
     </div>
 
+    <div id="chatScrim" class="chat-scrim" hidden></div>
     <div id="overlay"></div>
     <div id="toast" hidden></div>
     <script type="module" src="js/app.js"></script>

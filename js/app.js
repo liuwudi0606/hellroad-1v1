@@ -91,14 +91,25 @@ function fmtTime(ms) {
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
+function isCompactUi() {
+  return window.matchMedia("(max-width: 820px)").matches;
+}
+
 function cellSize() {
   const wrap = $("#boardWrap");
-  const pad = 6;
+  const compact = isCompactUi();
+  const pad = compact ? 2 : 6;
   const ww = Math.max(0, (wrap?.clientWidth || 0) - pad * 2);
   const wh = Math.max(0, (wrap?.clientHeight || 0) - pad * 2);
+  // 手机：完全吃满 boardWrap 剩余空间，不再被 0.62 视口系数压小
+  if (compact && ww > 40 && wh > 40) {
+    return Math.max(11, Math.floor(Math.min(ww, wh) / BOARD_SIZE));
+  }
   const vw = Math.max(280, window.innerWidth - 20);
-  const vh = Math.max(280, window.innerHeight);
-  // 手机竖屏优先保证棋盘够大；桌面吃满 boardWrap
+  const vh = Math.max(
+    280,
+    window.visualViewport?.height || window.innerHeight
+  );
   const byViewport = Math.min(vw - 8, vh * 0.62);
   const side = Math.min(
     ww || byViewport,
@@ -202,16 +213,25 @@ function clearChat() {
   if (chatInputEl) chatInputEl.value = "";
 }
 
+function clearChatBadges() {
+  for (const id of ["chatBadge", "chatFabBadge"]) {
+    const badge = $(`#${id}`);
+    if (!badge) continue;
+    badge.hidden = true;
+    badge.textContent = "0";
+  }
+}
+
 function setChatVisible(on) {
   if (!chatPanelEl) return;
   chatPanelEl.hidden = !on;
+  const fab = $("#btnChatFab");
+  if (fab) fab.hidden = !on;
   if (!on) {
     chatPanelEl.classList.remove("open");
-    const badge = $("#chatBadge");
-    if (badge) {
-      badge.hidden = true;
-      badge.textContent = "0";
-    }
+    const scrim = $("#chatScrim");
+    if (scrim) scrim.hidden = true;
+    clearChatBadges();
     const toggle = $("#btnChatToggle");
     if (toggle) toggle.setAttribute("aria-expanded", "false");
   }
@@ -220,16 +240,14 @@ function setChatVisible(on) {
 function setChatOpen(open) {
   if (!chatPanelEl || chatPanelEl.hidden) return;
   chatPanelEl.classList.toggle("open", !!open);
+  const scrim = $("#chatScrim");
+  if (scrim) scrim.hidden = !(open && isCompactUi());
   const toggle = $("#btnChatToggle");
   if (toggle) toggle.setAttribute("aria-expanded", open ? "true" : "false");
   const caret = chatPanelEl.querySelector(".chat-caret");
   if (caret) caret.textContent = open ? "▾" : "▴";
   if (open) {
-    const badge = $("#chatBadge");
-    if (badge) {
-      badge.hidden = true;
-      badge.textContent = "0";
-    }
+    clearChatBadges();
     renderChatLog();
     chatInputEl?.focus?.();
   }
@@ -238,11 +256,13 @@ function setChatOpen(open) {
 function bumpChatBadge() {
   if (!chatPanelEl || chatPanelEl.hidden) return;
   if (chatPanelEl.classList.contains("open")) return;
-  const badge = $("#chatBadge");
-  if (!badge) return;
-  const n = (Number(badge.textContent) || 0) + 1;
-  badge.textContent = String(Math.min(99, n));
-  badge.hidden = false;
+  for (const id of ["chatBadge", "chatFabBadge"]) {
+    const badge = $(`#${id}`);
+    if (!badge) continue;
+    const n = (Number(badge.textContent) || 0) + 1;
+    badge.textContent = String(Math.min(99, n));
+    badge.hidden = false;
+  }
 }
 
 function renderChatLog() {
@@ -525,7 +545,12 @@ function renderBoard() {
   boardEl.style.setProperty("--cell", `${size}px`);
   boardEl.innerHTML = "";
 
-  if (state.phase === "lobby" || state.phase === "menu" || !state.slots?.length) {
+  if (
+    state.phase === "lobby" ||
+    state.phase === "menu" ||
+    state.phase === "abandoned" ||
+    !state.slots?.length
+  ) {
     return;
   }
 
@@ -556,18 +581,21 @@ function renderBoard() {
   frame.style.height = `${(CENTER.r1 - CENTER.r0 + 1) * size}px`;
   boardEl.appendChild(frame);
 
-  // 布置阶段：双方都能看见全部 8 个落点；只有轮到自己才能点
-  if (state.phase === "setup" && state.slots?.length) {
-    const owner = setupOwner(state);
-    const canPlace = canActNow() && !animating;
+  // 选先手预览 / 布置阶段：都能看见 8 个落点；只有布置且轮到自己才能点
+  if (
+    (state.phase === "setup" || state.phase === "seat") &&
+    state.slots?.length
+  ) {
+    const owner = state.phase === "setup" ? setupOwner(state) : null;
+    const canPlace =
+      state.phase === "setup" && canActNow() && !animating;
     for (const slot of state.slots) {
       const filled = !!state.setup?.placed?.[slot.id];
       const interactive = canPlace && !filled;
       const mark = document.createElement(interactive ? "button" : "div");
       if (interactive) mark.type = "button";
-      mark.className = `slot-btn ${filled ? "filled" : owner}${
-        interactive ? "" : " preview"
-      }`;
+      const tone = filled ? "filled" : owner || "preview-slot";
+      mark.className = `slot-btn ${tone}${interactive ? "" : " preview"}`;
       mark.style.left = `${slot.c * size}px`;
       mark.style.top = `${slot.r * size}px`;
       const w = slot.orient === "H" ? 2 : 1;
@@ -581,6 +609,9 @@ function renderBoard() {
         mark.title = `放置${TEAMS[owner].name}车辆`;
         mark.textContent = "＋";
         mark.addEventListener("click", () => onPlaceSlot(slot.id));
+      } else if (state.phase === "seat") {
+        mark.title = "开局落点";
+        mark.textContent = "·";
       } else {
         mark.title = "等待对方选择落点";
         mark.textContent = "·";
@@ -865,10 +896,26 @@ async function applyGuestState(data) {
   if (data.net?.hostName) net.oppName = data.net.hostName;
 
   if (data.phase === "lobby") {
-    state = emptyLobbyState(data.message || "已加入，等待房主选择先手…");
+    state = emptyLobbyState(data.message || "已加入，等待房主开始…");
     state.net = data.net;
     syncChrome();
-    showGuestWaiting();
+    showGuestWaiting({
+      title: "已加入房间",
+      detail: data.message || "等待房主开始并选择先手…",
+      showBoard: false,
+    });
+    return;
+  }
+
+  if (data.phase === "seat") {
+    state = hydrateState(data);
+    state.message = data.message || "房主正在选择先手…";
+    syncUI();
+    showGuestWaiting({
+      title: "房主正在选择先手",
+      detail: "棋盘已生成，选定后开始布置落点。你可以先查看布局。",
+      showBoard: true,
+    });
     return;
   }
 
@@ -895,10 +942,26 @@ async function applyGuestState(data) {
   }
 
   const prevEsc = state?.escapes ? { ...state.escapes } : { red: 0, yellow: 0 };
+  const prevPhase = state?.phase;
   state = next;
-  overlayEl.hidden = true;
-  overlayEl.dataset.mode = "";
-  overlayEl.innerHTML = "";
+
+  // 布置阶段：若轮到自己操作则收起等待条；否则继续提示房主/对方在干什么
+  if (state.phase === "setup") {
+    const actor = setupActor(state);
+    const myTurn = actor === net.myTeam;
+    if (myTurn) {
+      clearGuestBanner();
+    } else {
+      const hostName = net.oppName || "房主";
+      showGuestWaiting({
+        title: `${hostName} 正在布置`,
+        detail: state.message || "对方正在选择落点，请稍候…",
+        showBoard: true,
+      });
+    }
+  } else {
+    clearGuestBanner();
+  }
 
   if (fx?.escaped && fx.team) {
     const n = state.escapes[fx.team];
@@ -906,6 +969,10 @@ async function applyGuestState(data) {
       Audio.play("escape");
       showToast(`${TEAMS[fx.team].name} 逃脱成功！（${n}/${WIN_ESCAPES}）`, fx.team);
     }
+  }
+
+  if (prevPhase === "seat" && state.phase === "setup") {
+    showToast("开始布置落点");
   }
 
   syncUI();
@@ -928,6 +995,17 @@ function describeStatus() {
       tasks: {
         red: net.myTeam === "red" ? "你是房主（红方）" : "对手",
         yellow: net.myTeam === "yellow" ? "你是客机（黄方）" : "对手",
+      },
+    };
+  }
+  if (state.phase === "seat") {
+    return {
+      who: "房主",
+      whoTeam: "red",
+      action: state.message || "正在选择先手",
+      tasks: {
+        red: net.myTeam === "red" ? "请选择先手" : "正在选择先手",
+        yellow: net.myTeam === "yellow" ? "请等待" : "等待中",
       },
     };
   }
@@ -1214,6 +1292,8 @@ function showOnlineSeat() {
   animating = false;
   statsRecorded = false;
   state = createMatch();
+  state.phase = "seat";
+  state.message = "房主正在选择先手…";
   state.net = {
     room: net.code,
     hostTeam: "red",
@@ -1222,8 +1302,11 @@ function showOnlineSeat() {
     hostName: net.myName,
     guestName: net.oppName,
   };
+  // 先把本局棋盘同步给客机，避免对方干等空白盘
+  publishState();
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "seat";
+  overlayEl.classList.remove("overlay-banner");
   const opp = net.oppName || "黄方";
   overlayEl.innerHTML = `
     <div class="card">
@@ -1241,6 +1324,7 @@ function showOnlineSeat() {
     overlayEl.hidden = true;
     overlayEl.dataset.mode = "";
     overlayEl.innerHTML = "";
+    overlayEl.classList.remove("overlay-banner");
     syncUI();
     publishState();
   };
@@ -1433,17 +1517,48 @@ async function doJoin(code) {
   }
 }
 
-function showGuestWaiting() {
+function clearGuestBanner() {
+  if (overlayEl.dataset.mode === "wait" || overlayEl.dataset.mode === "lobby") {
+    overlayEl.hidden = true;
+    overlayEl.dataset.mode = "";
+    overlayEl.innerHTML = "";
+  }
+  overlayEl.classList.remove("overlay-banner");
+}
+
+/**
+ * 客机等待提示。showBoard=true 时用顶部横幅，棋盘仍可见。
+ */
+function showGuestWaiting(opts = {}) {
+  const title = opts.title || "已加入房间";
+  const detail =
+    opts.detail ||
+    `你是 ${net.myName || "黄方"}（黄方）。等待房主开始…`;
+  const showBoard = !!opts.showBoard;
+
   overlayEl.hidden = false;
-  overlayEl.dataset.mode = "lobby";
-  overlayEl.innerHTML = `
-    <div class="card">
-      <h2>已加入房间</h2>
-      <p class="room-code">${net.code || ""}</p>
-      <p class="sub" id="lobbyStatus">你是 <strong>${net.myName || "黄方"}</strong>（黄方）。等待房主选择先手并开始布置…</p>
-      <p class="meta">联机状态：正常</p>
-      <button id="btnLeave">离开房间</button>
-    </div>`;
+  overlayEl.dataset.mode = showBoard ? "wait" : "lobby";
+  overlayEl.classList.toggle("overlay-banner", showBoard);
+
+  if (showBoard) {
+    overlayEl.innerHTML = `
+      <div class="wait-banner">
+        <div class="wait-banner-copy">
+          <strong id="lobbyStatusTitle">${title}</strong>
+          <span id="lobbyStatus">${detail}</span>
+        </div>
+        <button type="button" id="btnLeave">离开</button>
+      </div>`;
+  } else {
+    overlayEl.innerHTML = `
+      <div class="card">
+        <h2>${title}</h2>
+        <p class="room-code">${net.code || ""}</p>
+        <p class="sub" id="lobbyStatus">${detail}</p>
+        <p class="meta">联机状态：正常</p>
+        <button id="btnLeave">离开房间</button>
+      </div>`;
+  }
   $("#btnLeave").onclick = () => {
     Audio.play("click");
     destroyNet();
@@ -1572,10 +1687,18 @@ function bindChrome() {
     chatInputEl.value = "";
     chatInputEl.focus();
   });
-  $("#btnChatToggle")?.addEventListener("click", () => {
+  const toggleChat = () => {
     if (!chatPanelEl || chatPanelEl.hidden) return;
     Audio.play("click");
     setChatOpen(!chatPanelEl.classList.contains("open"));
+  };
+  $("#btnChatToggle")?.addEventListener("click", toggleChat);
+  $("#btnChatFab")?.addEventListener("click", toggleChat);
+  $("#chatScrim")?.addEventListener("click", () => {
+    if (chatPanelEl?.classList.contains("open")) {
+      Audio.play("click");
+      setChatOpen(false);
+    }
   });
   boardEl.addEventListener("click", () => {
     if (animating || !canActNow()) return;
@@ -1585,9 +1708,12 @@ function bindChrome() {
       syncUI();
     }
   });
-  window.addEventListener("resize", () => {
+  const relayout = () => {
     if (!animating) renderBoard();
-  });
+  };
+  window.addEventListener("resize", relayout);
+  window.visualViewport?.addEventListener("resize", relayout);
+  window.visualViewport?.addEventListener("scroll", relayout);
   document.addEventListener("pointerdown", () => Audio.unlock(), {
     once: true,
   });
