@@ -999,13 +999,14 @@ function describeStatus() {
     };
   }
   if (state.phase === "seat") {
+    const iAmHost = net.myTeam === "red";
     return {
-      who: "房主",
+      who: iAmHost ? "房主" : "房主",
       whoTeam: "red",
-      action: state.message || "正在选择先手",
+      action: iAmHost ? "请选择先手" : "等待房主选择先手",
       tasks: {
-        red: net.myTeam === "red" ? "请选择先手" : "正在选择先手",
-        yellow: net.myTeam === "yellow" ? "请等待" : "等待中",
+        red: iAmHost ? "请选择先手" : "正在选择先手",
+        yellow: iAmHost ? "等待中" : "请等待",
       },
     };
   }
@@ -1038,7 +1039,11 @@ function describeStatus() {
     }
     if (isOnline()) {
       if (canActNow()) action = `轮到你：${action}`;
-      else action = `等待${TEAMS[actor].name}：${action}`;
+      else {
+        const who =
+          actor === "red" ? net.oppName || "房主" : net.oppName || TEAMS[actor].name;
+        action = net.myTeam === actor ? action : `等待${who}布置落点`;
+      }
     }
     return { who: TEAMS[actor].name, whoTeam: actor, action, tasks };
   }
@@ -1047,7 +1052,16 @@ function describeStatus() {
   const other = turn === "red" ? "yellow" : "red";
   let action = "移动己方车或中立车（对方刚动过的中立车除外）";
   if (isOnline()) {
-    action = canActNow() ? `轮到你：${action}` : `等待${TEAMS[turn].name}行动`;
+    if (canActNow()) action = `轮到你：${action}`;
+    else {
+      const who =
+        turn === net.myTeam
+          ? TEAMS[turn].name
+          : turn === "red"
+            ? net.oppName || "房主"
+            : net.oppName || TEAMS[turn].name;
+      action = `等待${who}行动`;
+    }
   }
   return {
     who: TEAMS[turn].name,
