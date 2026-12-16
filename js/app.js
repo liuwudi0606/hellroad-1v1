@@ -1176,7 +1176,7 @@ function showMenu() {
         <li>仅完整结束的对局计入战绩；中途退出不统计</li>
       </ul>
       <div class="row">
-        <button class="primary" id="btnLocal">本地热座</button>
+        <button class="primary" id="btnLocal">本地对战</button>
         <button class="primary" id="btnCreate">创建房间</button>
         <button id="btnJoin">加入房间</button>
       </div>
