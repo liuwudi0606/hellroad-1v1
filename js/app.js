@@ -31,6 +31,9 @@ const overlayEl = $("#overlay");
 const hintEl = $("#hint");
 const seedEl = $("#seedLabel");
 const toastEl = $("#toast");
+const chatPanelEl = $("#chatPanel");
+const chatLogEl = $("#chatLog");
+const chatInputEl = $("#chatInput");
 
 let state = null;
 let lastTs = 0;
@@ -46,6 +49,10 @@ let localNames = { red: "红方", yellow: "黄方" };
 let lastGuestHb = 0;
 let lastHostStateAt = 0;
 let hbTimer = 0;
+/** @type {{ id: string, name: string, team: string, text: string, mine: boolean }[]} */
+let chatMessages = [];
+let chatSeq = 0;
+const localChatIds = new Set();
 
 /** @type {{ role: 'host'|'guest'|null, myTeam: 'red'|'yellow'|null, code: string|null, session: any, guestJoined: boolean, myName: string, oppName: string }} */
 const net = {
@@ -133,6 +140,104 @@ function destroyNet(opts = {}) {
   net.oppName = "";
   lastGuestHb = 0;
   lastHostStateAt = 0;
+  clearChat();
+  setChatVisible(false);
+}
+
+function clearChat() {
+  chatMessages = [];
+  localChatIds.clear();
+  if (chatLogEl) chatLogEl.innerHTML = "";
+  if (chatInputEl) chatInputEl.value = "";
+}
+
+function setChatVisible(on) {
+  if (!chatPanelEl) return;
+  chatPanelEl.hidden = !on;
+}
+
+function renderChatLog() {
+  if (!chatLogEl) return;
+  chatLogEl.innerHTML = "";
+  for (const m of chatMessages.slice(-40)) {
+    const row = document.createElement("div");
+    row.className = `chat-line ${m.team || ""} ${m.mine ? "mine" : ""}`;
+    const who = document.createElement("span");
+    who.className = "chat-who";
+    who.textContent = m.mine ? "我" : m.name || "对方";
+    const body = document.createElement("span");
+    body.className = "chat-text";
+    body.textContent = m.text;
+    row.append(who, body);
+    chatLogEl.appendChild(row);
+  }
+  chatLogEl.scrollTop = chatLogEl.scrollHeight;
+}
+
+function pushChatMessage(msg, mine) {
+  const text = String(msg.text || "")
+    .replace(/[\u0000-\u001f]/g, "")
+    .trim()
+    .slice(0, 40);
+  if (!text) return;
+  chatMessages.push({
+    id: `${Date.now()}-${++chatSeq}`,
+    name: String(msg.name || "").slice(0, 12),
+    team: msg.team === "yellow" ? "yellow" : "red",
+    text,
+    mine: !!mine,
+  });
+  if (chatMessages.length > 50) chatMessages = chatMessages.slice(-50);
+  renderChatLog();
+}
+
+function onNetChat(msg) {
+  if (!msg || msg.type !== "chat") return;
+  if (msg.id && localChatIds.has(msg.id)) return;
+  pushChatMessage(msg, false);
+  const preview = String(msg.text || "").slice(0, 16);
+  showToast(`${msg.name || "对方"}：${preview}`);
+}
+
+function sendChatText(raw) {
+  if (!isOnline() || !net.session?.sendChat) {
+    showToast("仅联机时可聊天");
+    return;
+  }
+  const text = String(raw || "")
+    .replace(/[\u0000-\u001f]/g, "")
+    .trim()
+    .slice(0, 40);
+  if (!text) return;
+  const id = `m${Date.now()}_${Math.random().toString(16).slice(2, 8)}`;
+  localChatIds.add(id);
+  const payload = {
+    type: "chat",
+    id,
+    text,
+    name: net.myName || displayName(),
+    team: net.myTeam || "red",
+    at: Date.now(),
+  };
+  pushChatMessage(payload, true);
+  net.session.sendChat(payload);
+  Audio.play("click");
+}
+
+function quitToMenu({ notify = true, confirmLeave = true } = {}) {
+  if (overlayEl.dataset.mode === "menu") return;
+  const inMatch =
+    state &&
+    !["menu", "result", "abandoned"].includes(state.phase);
+  if (confirmLeave && (inMatch || isOnline())) {
+    const tip = isOnline()
+      ? "确定退出？对方将看到「对方已退出」，本局不计入战绩。"
+      : "确定退出当前对局？";
+    if (!window.confirm(tip)) return;
+  }
+  Audio.play("click");
+  destroyNet({ notify: isOnline() ? notify : false });
+  showMenu();
 }
 
 function publishState(fx = null) {
@@ -804,6 +909,7 @@ function showMenu() {
   destroyNet({ notify: false });
   animating = false;
   statsRecorded = false;
+  setChatVisible(false);
   state = createMatch();
   state.phase = "menu";
   const profile = loadProfile();
@@ -984,6 +1090,7 @@ async function startHostRoom() {
       onCommand: (cmd) => {
         handleHostCommand(cmd);
       },
+      onChat: (msg) => onNetChat(msg),
       onPeerLeft: () => peerLeftSafe(),
       onError: (e) => {
         if (state?.phase === "result" || overlayEl.dataset.mode === "abandoned")
@@ -1000,6 +1107,8 @@ async function startHostRoom() {
     net.code = session.code;
     net.session = session;
     net.guestJoined = false;
+    clearChat();
+    setChatVisible(true);
     state = emptyLobbyState("等待好友加入…");
     const codeEl = $("#lobbyCode");
     const statusEl = $("#lobbyStatus");
@@ -1066,6 +1175,7 @@ async function doJoin(code) {
         if (status) status.textContent = t;
       },
       onState: (data) => applyGuestState(data),
+      onChat: (msg) => onNetChat(msg),
       onPeerLeft: () => peerLeftSafe(),
       onError: (e) => {
         if (overlayEl.dataset.mode === "abandoned") return;
@@ -1084,6 +1194,8 @@ async function doJoin(code) {
     net.session = session;
     net.guestJoined = true;
     net.myName = myName;
+    clearChat();
+    setChatVisible(true);
     state = emptyLobbyState("已加入，等待房主选择先手…");
     startHeartbeat();
     showGuestWaiting();
@@ -1210,11 +1322,22 @@ function frame(ts) {
 }
 
 function bindChrome() {
+  $("#btnQuit").onclick = () => {
+    if (animating) return;
+    quitToMenu({ notify: true, confirmLeave: true });
+  };
   $("#btnNew").onclick = () => {
     if (animating) return;
-    Audio.play("click");
-    showMenu();
+    quitToMenu({ notify: true, confirmLeave: true });
   };
+  const chatForm = $("#chatForm");
+  chatForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (!chatInputEl) return;
+    sendChatText(chatInputEl.value);
+    chatInputEl.value = "";
+    chatInputEl.focus();
+  });
   boardEl.addEventListener("click", () => {
     if (animating || !canActNow()) return;
     if (state?.selectedId) {

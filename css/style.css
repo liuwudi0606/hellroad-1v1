@@ -411,6 +411,105 @@ body {
   }
 }
 
+.chat-panel {
+  position: fixed;
+  left: 50%;
+  bottom: max(52px, calc(env(safe-area-inset-bottom) + 48px));
+  transform: translateX(-50%);
+  width: min(520px, calc(100vw - 16px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 12px;
+  background: rgba(14, 18, 28, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.45);
+  max-height: 148px;
+  z-index: 35;
+}
+
+.chat-panel[hidden] {
+  display: none !important;
+}
+
+.chat-head {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  letter-spacing: 0.04em;
+}
+
+.chat-log {
+  flex: 1;
+  min-height: 52px;
+  max-height: 72px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 2px 0;
+  font-size: 0.86rem;
+  line-height: 1.35;
+}
+
+.chat-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.chat-who {
+  flex: 0 0 auto;
+  font-weight: 700;
+  color: var(--accent);
+  max-width: 5.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-line.red .chat-who {
+  color: var(--red);
+}
+
+.chat-line.yellow .chat-who {
+  color: #e6c200;
+}
+
+.chat-line.mine .chat-who {
+  color: var(--muted);
+}
+
+.chat-text {
+  color: var(--text);
+  word-break: break-word;
+}
+
+.chat-form {
+  display: flex;
+  gap: 8px;
+}
+
+.chat-form input {
+  flex: 1;
+  min-width: 0;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text);
+  padding: 8px 10px;
+  font-size: 0.92rem;
+  letter-spacing: normal;
+  text-transform: none;
+  text-align: left;
+}
+
+.chat-form button {
+  flex: 0 0 auto;
+  min-height: 36px;
+}
+
 .footer {
   grid-column: 1 / -1;
   display: flex;
@@ -418,6 +517,11 @@ body {
   align-items: center;
   gap: 10px;
   justify-content: space-between;
+}
+
+#btnQuit {
+  border-color: rgba(229, 72, 77, 0.45);
+  color: #ffb4b6;
 }
 
 #hint {
@@ -648,6 +752,15 @@ button.ghost {
   #boardWrap,
   .footer {
     grid-column: 1 / -1;
+  }
+
+  .chat-panel {
+    bottom: max(56px, calc(env(safe-area-inset-bottom) + 52px));
+    max-height: 132px;
+  }
+
+  .chat-log {
+    max-height: 56px;
   }
 
   .topbar {

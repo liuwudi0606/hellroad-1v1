@@ -46,10 +46,27 @@
         <div class="panel-task" id="task-yellow"></div>
       </aside>
 
+      <aside id="chatPanel" class="chat-panel" hidden>
+        <div class="chat-head">房间聊天</div>
+        <div id="chatLog" class="chat-log" aria-live="polite"></div>
+        <form id="chatForm" class="chat-form">
+          <input
+            id="chatInput"
+            type="text"
+            maxlength="40"
+            placeholder="打字交流…"
+            autocomplete="off"
+            enterkeyhint="send"
+          />
+          <button type="submit" id="btnChatSend">发送</button>
+        </form>
+      </aside>
+
       <footer class="footer">
         <div id="hint">准备开始</div>
         <div class="actions">
-          <button id="btnNew">新对局</button>
+          <button id="btnQuit" type="button">退出</button>
+          <button id="btnNew" type="button">回首页</button>
         </div>
       </footer>
     </div>

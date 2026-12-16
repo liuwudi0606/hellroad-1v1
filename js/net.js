@@ -15,6 +15,9 @@ function topicState(code) {
 function topicCmd(code) {
   return `${PREFIX}/${code}/cmd`;
 }
+function topicChat(code) {
+  return `${PREFIX}/${code}/chat`;
+}
 
 export function makeRoomCode() {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -88,7 +91,7 @@ function sub(client, topic) {
 }
 
 /**
- * @param {{ onPeerJoined: Function, onCommand: Function, onStatus: Function, onError: Function, onPeerLeft: Function }} handlers
+ * @param {{ onPeerJoined: Function, onCommand: Function, onStatus: Function, onError: Function, onPeerLeft: Function, onChat: Function }} handlers
  */
 export async function createRoom(handlers) {
   const code = makeRoomCode();
@@ -98,14 +101,20 @@ export async function createRoom(handlers) {
 
   const st = topicState(code);
   const cm = topicCmd(code);
+  const ch = topicChat(code);
   let closed = false;
 
   await sub(client, cm);
-  client.on("message", (_topic, buf) => {
+  await sub(client, ch);
+  client.on("message", (topic, buf) => {
     let msg;
     try {
       msg = JSON.parse(buf.toString());
     } catch {
+      return;
+    }
+    if (topic === ch) {
+      if (msg?.type === "chat") handlers.onChat?.(msg);
       return;
     }
     if (msg.type === "hello") {
@@ -126,6 +135,11 @@ export async function createRoom(handlers) {
   function sendState(stateObj) {
     if (closed) return;
     client.publish(st, JSON.stringify(stateObj), { qos: 0, retain: true });
+  }
+
+  function sendChat(payload) {
+    if (closed) return;
+    client.publish(ch, JSON.stringify(payload), { qos: 0, retain: false });
   }
 
   function announceLeave() {
@@ -170,12 +184,12 @@ export async function createRoom(handlers) {
     message: "等待好友加入",
   });
 
-  return { code, role: "host", sendState, destroy, client };
+  return { code, role: "host", sendState, sendChat, destroy, client };
 }
 
 /**
  * @param {string} code
- * @param {{ onState: Function, onStatus: Function, onError: Function, onPeerLeft: Function }} handlers
+ * @param {{ onState: Function, onStatus: Function, onError: Function, onPeerLeft: Function, onChat: Function, playerName?: string }} handlers
  */
 export async function joinRoom(code, handlers) {
   const room = String(code || "")
@@ -190,11 +204,24 @@ export async function joinRoom(code, handlers) {
 
   const st = topicState(room);
   const cm = topicCmd(room);
+  const ch = topicChat(room);
   let closed = false;
 
   await sub(client, st);
-  client.on("message", (_topic, buf) => {
+  await sub(client, ch);
+  client.on("message", (topic, buf) => {
     const text = buf.toString();
+    if (topic === ch) {
+      if (!text) return;
+      let msg;
+      try {
+        msg = JSON.parse(text);
+      } catch {
+        return;
+      }
+      if (msg?.type === "chat") handlers.onChat?.(msg);
+      return;
+    }
     if (!text) {
       if (!closed) handlers.onPeerLeft?.({ reason: "closed" });
       return;
@@ -221,6 +248,11 @@ export async function joinRoom(code, handlers) {
     client.publish(cm, JSON.stringify(cmd), { qos: 0, retain: false });
   }
 
+  function sendChat(payload) {
+    if (closed) return;
+    client.publish(ch, JSON.stringify(payload), { qos: 0, retain: false });
+  }
+
   sendCommand({
     type: "hello",
     at: Date.now(),
@@ -244,5 +276,5 @@ export async function joinRoom(code, handlers) {
     }
   }
 
-  return { code: room, role: "guest", sendCommand, destroy, client };
+  return { code: room, role: "guest", sendCommand, sendChat, destroy, client };
 }
