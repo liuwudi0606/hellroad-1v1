@@ -7,8 +7,10 @@
  *    2 格车 30 + 3 格车 14 = 44 辆（约占外围可放区一半以上）。
  * 4. 四边留空；撤中立后 8 落点仍可仅靠障碍滑到边缘。
  * 5. 多数落点无法一步逃出。
- * 6. 禁止硬夹死：任一可动车（落点/中立）轴向两端不能同时被
- *    「障碍 / 同向车 / 棋盘外」贴住。十字向阻挡不算死局（对方可挪开）。
+ * 6. 禁止死锁开局：
+ *    - 硬夹：两端被障碍/同向车/边界贴住
+ *    - 更严：任一落点/中立车开局必须至少有一格可滑（含十字挡死）
+ *    - 冻结传播：把「当前不可动」的车当墙，若落点因此被冻住则丢弃
  */
 
 export const BOARD_SIZE = 14;
@@ -354,17 +356,133 @@ function buildIdMap(slots, barriers, neutrals) {
   return map;
 }
 
-/** 任一落点或中立车被硬夹死则不合格 */
-function hasHardWedge(slots, barriers, neutrals, occ) {
-  const idMap = buildIdMap(slots, barriers, neutrals);
+function allMovablePieces(slots, neutrals) {
+  const list = [];
   for (const s of slots) {
-    const p = { id: `slot-${s.id}`, r: s.r, c: s.c, len: 2, orient: s.orient };
-    if (isHardWedged(p, occ, idMap)) return true;
+    list.push({
+      id: `slot-${s.id}`,
+      r: s.r,
+      c: s.c,
+      len: 2,
+      orient: s.orient,
+      kind: "slot",
+    });
   }
-  for (const n of neutrals) {
-    if (isHardWedged(n, occ, idMap)) return true;
+  for (const n of neutrals) list.push(n);
+  return list;
+}
+
+/** 轴向至少能滑出一格（与局内 slide 第一步一致） */
+export function canPieceSlide(piece, occ) {
+  const dirs =
+    piece.orient === "H"
+      ? [
+          [0, -1],
+          [0, 1],
+        ]
+      : [
+          [-1, 0],
+          [1, 0],
+        ];
+  for (const [dr, dc] of dirs) {
+    const nr = piece.r + dr;
+    const nc = piece.c + dc;
+    let fits = true;
+    for (let i = 0; i < piece.len; i++) {
+      const cr = piece.orient === "H" ? nr : nr + i;
+      const cc = piece.orient === "H" ? nc + i : nc;
+      if (!inBounds(cr, cc)) {
+        fits = false;
+        break;
+      }
+      const owner = occ[cr][cc];
+      if (owner != null && owner !== piece.id) {
+        fits = false;
+        break;
+      }
+    }
+    if (fits) return true;
   }
   return false;
+}
+
+/**
+ * 中心出口被钉死：横落点所在行，中心左右门外侧格子都被竖车/障碍堵住；
+ * 竖落点同理（上下门外被横车/障碍堵住）。
+ * → 对应你打勾的「中心左右两个竖向中立车」夹死横车出路。
+ */
+function hasPinnedCenterGates(slots, occ, idMap) {
+  for (const slot of slots) {
+    if (slot.orient === "H") {
+      const r = slot.r;
+      const lc = CENTER.c0 - 1;
+      const rc = CENTER.c1 + 1;
+      if (!inBounds(r, lc) || !inBounds(r, rc)) continue;
+      const L = idMap.get(occ[r][lc]);
+      const R = idMap.get(occ[r][rc]);
+      const blockH = (o) =>
+        o && (o.kind === "barrier" || o.orient === "V");
+      if (blockH(L) && blockH(R)) return true;
+    } else {
+      const c = slot.c;
+      const tr = CENTER.r0 - 1;
+      const br = CENTER.r1 + 1;
+      if (!inBounds(tr, c) || !inBounds(br, c)) continue;
+      const T = idMap.get(occ[tr][c]);
+      const B = idMap.get(occ[br][c]);
+      const blockV = (o) =>
+        o && (o.kind === "barrier" || o.orient === "H");
+      if (blockV(T) && blockV(B)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * 把不可动车也当成墙，落点仍须能滑到边缘（可动中立视为可清走）。
+ */
+function hasUnescapableSlots(slots, barriers, neutrals, occ) {
+  const wall = new Set();
+  for (const b of barriers) wall.add(b.r * BOARD_SIZE + b.c);
+  for (const n of neutrals) {
+    if (canPieceSlide(n, occ)) continue;
+    for (const cell of cellsOf(n)) wall.add(cell.r * BOARD_SIZE + cell.c);
+  }
+  for (const s of slots) {
+    const p = pieceFromSlot(s, `slot-${s.id}`);
+    if (canPieceSlide(p, occ)) continue;
+    for (const cell of cellsOf(p)) wall.add(cell.r * BOARD_SIZE + cell.c);
+  }
+  for (const s of slots) {
+    const p = { r: s.r, c: s.c, len: 2, orient: s.orient };
+    if (!canReachEdge(p, wall)) return true;
+  }
+  return false;
+}
+
+/**
+ * 开局死锁判定（严格）：
+ * 1) 硬夹：两端障碍/同向/边界
+ * 2) 软死：任一落点或中立车当前 0 步可滑
+ * 3) 中心左右/上下出口同时被十字向车钉住（你标的那种）
+ * 4) 去掉可动车后，落点仍到不了边缘（出口被冻住的车封死）
+ */
+export function hasDeadlockLayout(slots, barriers, neutrals, occ) {
+  const idMap = buildIdMap(slots, barriers, neutrals);
+  const pieces = allMovablePieces(slots, neutrals);
+
+  for (const p of pieces) {
+    if (isHardWedged(p, occ, idMap)) return true;
+    if (!canPieceSlide(p, occ)) return true;
+  }
+  if (hasPinnedCenterGates(slots, occ, idMap)) return true;
+  if (hasUnescapableSlots(slots, barriers, neutrals, occ)) return true;
+  return false;
+}
+
+/** @deprecated 名称保留，内部已升级为完整死锁检测 */
+function hasHardWedge(slots, barriers, neutrals, occ) {
+  return hasDeadlockLayout(slots, barriers, neutrals, occ);
 }
 
 function unmarkCells(occ, cells) {
@@ -473,20 +591,22 @@ function tryPlaceNeutral(rng, occ, neutrals, id, len, slots, barriers) {
 export function generateLayout(seed = (Math.random() * 2 ** 32) >>> 0) {
   let lastErr = "unknown";
 
-  // soft 仅在固定数量放不下时略减，仍尽量贴近原版
+  // soft：死锁约束变严后，允许略减中立车以保证可生成
   const plans = [
     { ...NEUTRAL_FIXED },
     { len2: 28, len3: 12 },
     { len2: 26, len3: 10 },
+    { len2: 24, len3: 8 },
+    { len2: 22, len3: 8 },
   ];
 
   for (let soft = 0; soft < plans.length; soft++) {
     const plan = plans[soft];
     const need = plan.len2 + plan.len3;
-    const minHardSlots = Math.max(4, 6 - soft);
-    const edgeFreeMin = Math.max(3, 4 - soft);
+    const minHardSlots = Math.max(3, 6 - soft);
+    const edgeFreeMin = Math.max(2, 4 - soft);
 
-    for (let attempt = 0; attempt < 80; attempt++) {
+    for (let attempt = 0; attempt < 120; attempt++) {
       const rng = makeRng((seed + soft * 10007 + attempt * 9176) >>> 0);
       const slots = generateStartSlots(rng);
       const occ = emptyOcc();
