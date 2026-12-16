@@ -325,8 +325,34 @@ body {
   cursor: pointer;
 }
 
-.piece.can-move:hover {
-  filter: brightness(1.08);
+/* 仅真鼠标设备：悬停提亮+本色描边，不洗成灰白 */
+@media (hover: hover) and (pointer: fine) {
+  .piece.red:hover {
+    filter: brightness(1.1);
+    outline: 2px solid rgba(255, 140, 145, 0.95);
+    outline-offset: 1px;
+    box-shadow: 0 0 0 2px rgba(229, 72, 77, 0.35), 0 0 14px rgba(229, 72, 77, 0.45);
+    z-index: 3;
+  }
+
+  .piece.yellow:hover {
+    filter: brightness(1.08);
+    outline: 2px solid rgba(255, 230, 120, 0.95);
+    outline-offset: 1px;
+    box-shadow: 0 0 0 2px rgba(245, 217, 10, 0.35), 0 0 14px rgba(245, 217, 10, 0.4);
+    z-index: 3;
+  }
+
+  .piece.neutral:hover {
+    filter: brightness(1.08);
+    outline: 2px solid rgba(200, 210, 225, 0.9);
+    outline-offset: 1px;
+    z-index: 3;
+  }
+
+  .piece.can-move:hover {
+    filter: brightness(1.14);
+  }
 }
 
 .piece.selected {
