@@ -215,17 +215,22 @@ body {
   font-size: 0.9rem;
 }
 
-.panel.first .avatar::after {
+/* 「先」挂在名字旁，避免和右上角「请操作」叠在一起 */
+.panel.first .name::before {
   content: "先";
-  position: absolute;
-  margin-top: -48px;
-  margin-left: 40px;
+  display: inline-block;
   font-size: 0.7rem;
   background: var(--team);
   color: #111;
   padding: 1px 5px;
   border-radius: 4px;
   font-weight: 800;
+  margin-right: 4px;
+  vertical-align: 0.1em;
+}
+
+#panel-red.first .name::before {
+  color: #fff;
 }
 
 .avatar {

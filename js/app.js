@@ -1599,9 +1599,11 @@ function showResult() {
 
   const reasonMap = {
     escape: "率先逃出 3 辆车",
+    timeout: "对方超时判负",
     "time-score": "双方时间耗尽，按逃脱数判定",
     draw: "逃脱数相同",
   };
+  if (w && state.stats.reason === "timeout") Audio.play("win");
   const profile = loadProfile();
 
   overlayEl.hidden = false;

@@ -256,27 +256,18 @@ export function passTurn(state) {
   state.turn = state.turn === "red" ? "yellow" : "red";
   state.selectedId = null;
 
-  let guard = 0;
-  while (state.timeLeft[state.turn] <= 0 && guard < 3) {
-    guard++;
-    const other = state.turn === "red" ? "yellow" : "red";
-    if (state.timeLeft[other] <= 0) {
-      settleByScore(state);
-      return;
-    }
-    state.turn = other;
+  // 防守：若轮到已超时方，直接判负（正常应由 tickClock 先结束）
+  if (state.timeLeft[state.turn] <= 0) {
+    loseByTimeout(state, state.turn);
+    return;
   }
-  if (state.phase === "play") {
-    state.message = `${TEAMS[state.turn].name} 行动`;
-  }
+  state.message = `${TEAMS[state.turn].name} 行动`;
 }
 
-function settleByScore(state) {
-  const r = state.escapes.red;
-  const y = state.escapes.yellow;
-  if (r > y) endMatch(state, "red", "time-score");
-  else if (y > r) endMatch(state, "yellow", "time-score");
-  else endMatch(state, null, "draw");
+function loseByTimeout(state, loser) {
+  const winner = loser === "red" ? "yellow" : "red";
+  endMatch(state, winner, "timeout");
+  state.message = `${TEAMS[loser].name} 超时判负`;
 }
 
 export function endMatch(state, winner, reason) {
@@ -368,8 +359,7 @@ export function tickClock(state, dtMs) {
   if (state.timeLeft[t] <= 0) return;
   state.timeLeft[t] = Math.max(0, state.timeLeft[t] - dtMs);
   if (state.timeLeft[t] <= 0) {
-    state.message = `${TEAMS[t].name} 时间耗尽`;
-    passTurn(state);
+    loseByTimeout(state, t);
   }
 }
 
