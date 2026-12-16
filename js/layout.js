@@ -7,6 +7,8 @@
  *    2 格车 30 + 3 格车 14 = 44 辆（约占外围可放区一半以上）。
  * 4. 四边留空；撤中立后 8 落点仍可仅靠障碍滑到边缘。
  * 5. 多数落点无法一步逃出。
+ * 6. 禁止硬夹死：任一可动车（落点/中立）轴向两端不能同时被
+ *    「障碍 / 同向车 / 棋盘外」贴住。十字向阻挡不算死局（对方可挪开）。
  */
 
 export const BOARD_SIZE = 14;
@@ -289,10 +291,86 @@ function tryPlaceBarrier(rng, occ, barriers, id) {
     }
     if (tooClose) continue;
     occ[r][c] = id;
-    barriers.push({ id, r, c });
+    barriers.push({ id, r, c, kind: "barrier" });
     return true;
   }
   return false;
+}
+
+/** 轴向两端紧邻格（越界也返回，便于判硬挡） */
+function axisEndCells(piece) {
+  if (piece.orient === "H") {
+    return [
+      { r: piece.r, c: piece.c - 1 },
+      { r: piece.r, c: piece.c + piece.len },
+    ];
+  }
+  return [
+    { r: piece.r - 1, c: piece.c },
+    { r: piece.r + piece.len, c: piece.c },
+  ];
+}
+
+/**
+ * 硬挡：棋盘外 / 障碍 / 同向车。
+ * 空格或十字向车不算——后者还能挪开，不是死夹。
+ */
+function isHardBlockAt(occ, idMap, piece, r, c) {
+  if (!inBounds(r, c)) return true;
+  const id = occ[r][c];
+  if (id == null) return false;
+  const other = idMap.get(id);
+  if (!other) return true;
+  if (other.kind === "barrier") return true;
+  if (other.orient && other.orient === piece.orient) return true;
+  return false;
+}
+
+/** 两端都被硬挡贴住 → 永久夹死 */
+export function isHardWedged(piece, occ, idMap) {
+  const ends = axisEndCells(piece);
+  return ends.every((e) => isHardBlockAt(occ, idMap, piece, e.r, e.c));
+}
+
+function buildIdMap(slots, barriers, neutrals) {
+  const map = new Map();
+  for (const b of barriers) {
+    map.set(b.id, { id: b.id, kind: "barrier", r: b.r, c: b.c, len: 1 });
+  }
+  for (const s of slots) {
+    const id = `slot-${s.id}`;
+    map.set(id, {
+      id,
+      kind: "slot",
+      r: s.r,
+      c: s.c,
+      len: 2,
+      orient: s.orient,
+    });
+  }
+  for (const n of neutrals) {
+    map.set(n.id, n);
+  }
+  return map;
+}
+
+/** 任一落点或中立车被硬夹死则不合格 */
+function hasHardWedge(slots, barriers, neutrals, occ) {
+  const idMap = buildIdMap(slots, barriers, neutrals);
+  for (const s of slots) {
+    const p = { id: `slot-${s.id}`, r: s.r, c: s.c, len: 2, orient: s.orient };
+    if (isHardWedged(p, occ, idMap)) return true;
+  }
+  for (const n of neutrals) {
+    if (isHardWedged(n, occ, idMap)) return true;
+  }
+  return false;
+}
+
+function unmarkCells(occ, cells) {
+  for (const { r, c } of cells) {
+    if (inBounds(r, c)) occ[r][c] = null;
+  }
 }
 
 /** 原版观感：固定中立车数量与车长配比 */
@@ -322,8 +400,24 @@ function allNeutralCandidates(len) {
   return list;
 }
 
+/**
+ * 试放一辆中立车：占格成功且不造成任何落点/中立硬夹死才提交。
+ * @returns {boolean}
+ */
+function tryCommitNeutral(occ, slots, barriers, neutrals, piece) {
+  const cells = cellsOf(piece);
+  if (!markCells(occ, cells, piece.id)) return false;
+  neutrals.push(piece);
+  if (hasHardWedge(slots, barriers, neutrals, occ)) {
+    neutrals.pop();
+    unmarkCells(occ, cells);
+    return false;
+  }
+  return true;
+}
+
 /** 按固定数量贪心放置；返回是否凑够 */
-function placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan) {
+function placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan, slots, barriers) {
   const order = [];
   for (let i = 0; i < plan.len2; i++) order.push(2);
   for (let i = 0; i < plan.len3; i++) order.push(3);
@@ -342,34 +436,33 @@ function placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan) {
       const piece = {
         id,
         type: "neutral",
+        kind: "neutral",
         r: cand.r,
         c: cand.c,
         len,
         orient: cand.orient,
       };
-      if (!markCells(occ, cellsOf(piece), id)) continue;
-      neutrals.push(piece);
-      placed = true;
-      break;
+      if (tryCommitNeutral(occ, slots, barriers, neutrals, piece)) {
+        placed = true;
+        break;
+      }
     }
     if (!placed) return false;
   }
   return true;
 }
 
-function tryPlaceNeutral(rng, occ, neutrals, id, len) {
-  const orient = rng() < 0.5 ? "H" : "V";
-  for (let attempt = 0; attempt < 60; attempt++) {
+function tryPlaceNeutral(rng, occ, neutrals, id, len, slots, barriers) {
+  for (let attempt = 0; attempt < 80; attempt++) {
+    const orient = rng() < 0.5 ? "H" : "V";
     const maxR = orient === "H" ? BOARD_SIZE - 1 : BOARD_SIZE - len;
     const maxC = orient === "H" ? BOARD_SIZE - len : BOARD_SIZE - 1;
     const r = randInt(rng, 0, maxR);
     const c = randInt(rng, 0, maxC);
-    const piece = { id, type: "neutral", r, c, len, orient };
+    const piece = { id, type: "neutral", kind: "neutral", r, c, len, orient };
     const cells = cellsOf(piece);
     if (cells.some((p) => isCenter(p.r, p.c))) continue;
-    if (!markCells(occ, cells, id)) continue;
-    neutrals.push(piece);
-    return true;
+    if (tryCommitNeutral(occ, slots, barriers, neutrals, piece)) return true;
   }
   return false;
 }
@@ -418,13 +511,22 @@ export function generateLayout(seed = (Math.random() * 2 ** 32) >>> 0) {
         lastErr = `barriers ${barriers.length}`;
         continue;
       }
+      // 障碍本身不能把落点两端硬夹死
+      if (hasHardWedge(slots, barriers, [], occ)) {
+        lastErr = "slot wedged by barriers";
+        continue;
+      }
 
-      if (!placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan)) {
+      if (!placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan, slots, barriers)) {
         lastErr = `neutrals place fail need=${need}`;
         continue;
       }
       if (neutrals.length !== need) {
         lastErr = `neutrals ${neutrals.length}/${need}`;
+        continue;
+      }
+      if (hasHardWedge(slots, barriers, neutrals, occ)) {
+        lastErr = "hard wedge";
         continue;
       }
 
@@ -499,17 +601,50 @@ function fallbackLayout(seed, reason) {
   for (let i = 0; i < 4; i++) {
     tryPlaceBarrier(rng, occ, barriers, `B${nextIdRef.v++}`);
   }
-  const plan = { len2: 26, len3: 10 };
-  if (!placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan)) {
-    // 最后再随机补
-    while (neutrals.length < 30) {
+  // 若障碍已夹死落点，清掉障碍重放更松
+  if (hasHardWedge(slots, barriers, [], occ)) {
+    for (const b of barriers) occ[b.r][b.c] = null;
+    barriers.length = 0;
+    for (let i = 0; i < 4; i++) {
+      tryPlaceBarrier(rng, occ, barriers, `B${nextIdRef.v++}`);
+    }
+  }
+  const plans = [
+    { len2: 26, len3: 10 },
+    { len2: 22, len3: 8 },
+    { len2: 18, len3: 6 },
+  ];
+  let ok = false;
+  for (const plan of plans) {
+    neutrals.length = 0;
+    // 重建 occ：slots + barriers
+    for (let r = 0; r < BOARD_SIZE; r++) {
+      for (let c = 0; c < BOARD_SIZE; c++) occ[r][c] = null;
+    }
+    for (const slot of slots) {
+      markCells(
+        occ,
+        cellsOf(pieceFromSlot(slot, `slot-${slot.id}`)),
+        `slot-${slot.id}`
+      );
+    }
+    for (const b of barriers) occ[b.r][b.c] = b.id;
+    if (placeFixedNeutrals(rng, occ, neutrals, nextIdRef, plan, slots, barriers)) {
+      ok = true;
+      break;
+    }
+  }
+  if (!ok) {
+    while (neutrals.length < 24) {
       if (
         !tryPlaceNeutral(
           rng,
           occ,
           neutrals,
           `N${nextIdRef.v++}`,
-          rng() < 0.7 ? 2 : 3
+          rng() < 0.7 ? 2 : 3,
+          slots,
+          barriers
         )
       ) {
         break;
@@ -530,6 +665,7 @@ function fallbackLayout(seed, reason) {
       attempts: 0,
       fallback: true,
       reason,
+      noHardWedge: !hasHardWedge(slots, barriers, neutrals, occ),
     },
   };
 }

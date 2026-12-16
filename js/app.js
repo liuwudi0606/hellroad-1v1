@@ -16,6 +16,13 @@ import {
   tickClock,
 } from "./engine.js";
 import { createRoom, joinRoom } from "./net.js";
+import {
+  displayName,
+  loadProfile,
+  recordFinishedGame,
+  setPlayerName,
+  statsText,
+} from "./profile.js";
 import { hydrateState, serializeState } from "./serialize.js";
 
 const $ = (sel) => document.querySelector(sel);
@@ -32,14 +39,23 @@ let toastTimer = 0;
 let lastSyncAt = 0;
 /** 客机自己刚走完的子，收包时不再播一遍动画 */
 let suppressFxPieceId = null;
+/** 本局是否已记入战绩（完整结束才记） */
+let statsRecorded = false;
+/** 本地热座临时双方昵称 */
+let localNames = { red: "红方", yellow: "黄方" };
+let lastGuestHb = 0;
+let lastHostStateAt = 0;
+let hbTimer = 0;
 
-/** @type {{ role: 'host'|'guest'|null, myTeam: 'red'|'yellow'|null, code: string|null, session: any, guestJoined: boolean }} */
+/** @type {{ role: 'host'|'guest'|null, myTeam: 'red'|'yellow'|null, code: string|null, session: any, guestJoined: boolean, myName: string, oppName: string }} */
 const net = {
   role: null,
   myTeam: null,
   code: null,
   session: null,
   guestJoined: false,
+  myName: "",
+  oppName: "",
 };
 
 function isOnline() {
@@ -94,9 +110,17 @@ function showToast(text, team) {
   }, 1600);
 }
 
-function destroyNet() {
+function clearHb() {
+  if (hbTimer) {
+    clearInterval(hbTimer);
+    hbTimer = 0;
+  }
+}
+
+function destroyNet(opts = {}) {
+  clearHb();
   try {
-    net.session?.destroy?.();
+    net.session?.destroy?.(opts);
   } catch {
     /* ignore */
   }
@@ -105,6 +129,10 @@ function destroyNet() {
   net.code = null;
   net.session = null;
   net.guestJoined = false;
+  net.myName = "";
+  net.oppName = "";
+  lastGuestHb = 0;
+  lastHostStateAt = 0;
 }
 
 function publishState(fx = null) {
@@ -115,9 +143,106 @@ function publishState(fx = null) {
     hostTeam: "red",
     guestTeam: "yellow",
     guestJoined: net.guestJoined,
+    hostName: net.myName || displayName(),
+    guestName: net.oppName || "黄方",
+    hb: Date.now(),
   };
   net.session.sendState(serializeState(state));
   state.fx = null;
+}
+
+function applyNameFromInput(inputEl) {
+  const name = String(inputEl?.value || "").trim().slice(0, 12);
+  if (!name) {
+    showToast("请先填写昵称");
+    return null;
+  }
+  setPlayerName(name);
+  return name;
+}
+
+function recordOutcomeIfNeeded() {
+  if (statsRecorded) return;
+  if (!state || state.phase !== "result") return;
+  statsRecorded = true;
+  const winner = state.stats.winner;
+  // 本地热座：当前昵称记在红方；联机按自己执子
+  const myTeam = isOnline() ? net.myTeam : "red";
+  if (!winner) recordFinishedGame("draw");
+  else if (winner === myTeam) recordFinishedGame("win");
+  else recordFinishedGame("loss");
+}
+
+function peerLeftSafe() {
+  if (overlayEl.dataset.mode === "abandoned") return;
+  if (!state || state.phase === "menu" || state.phase === "result") return;
+  showOpponentLeft();
+}
+
+function showOpponentLeft() {
+  clearHb();
+  animating = false;
+  // 未完成对局：不记战绩、不恢复
+  statsRecorded = true; // 阻止后续误记
+  const leftName = net.oppName || "对方";
+  try {
+    net.session?.destroy?.({ notify: false });
+  } catch {
+    /* ignore */
+  }
+  net.session = null;
+  net.role = null;
+  net.guestJoined = false;
+
+  overlayEl.hidden = false;
+  overlayEl.dataset.mode = "abandoned";
+  overlayEl.innerHTML = `
+    <div class="card">
+      <h2>对方已退出</h2>
+      <p class="sub">${leftName} 离开了房间。本局未完成，不计入战绩，也不会恢复进度。</p>
+      <button class="primary" id="btnHome">回首页</button>
+    </div>`;
+  $("#btnHome").onclick = () => {
+    Audio.play("click");
+    destroyNet({ notify: false });
+    showMenu();
+  };
+  Audio.play("draw");
+}
+
+function startHeartbeat() {
+  clearHb();
+  lastGuestHb = Date.now();
+  lastHostStateAt = Date.now();
+  hbTimer = setInterval(() => {
+    if (!isOnline()) return;
+    if (state?.phase === "result" || state?.phase === "abandoned") return;
+    if (net.role === "guest" && net.session?.sendCommand) {
+      net.session.sendCommand({
+        type: "hb",
+        at: Date.now(),
+        name: net.myName,
+      });
+      if (
+        lastHostStateAt &&
+        Date.now() - lastHostStateAt > 12000 &&
+        state?.phase !== "lobby"
+      ) {
+        showOpponentLeft();
+      }
+    }
+    if (net.role === "host") {
+      publishState();
+      if (
+        net.guestJoined &&
+        lastGuestHb &&
+        Date.now() - lastGuestHb > 12000 &&
+        state?.phase !== "lobby"
+      ) {
+        showOpponentLeft();
+      }
+    }
+  }, 2500);
 }
 
 function emptyLobbyState(message) {
@@ -422,6 +547,11 @@ async function doMove(id, r, c) {
 
 async function handleHostCommand(cmd) {
   if (net.role !== "host" || !state) return;
+  if (cmd.type === "hb") {
+    lastGuestHb = Date.now();
+    if (cmd.name) net.oppName = String(cmd.name).slice(0, 12);
+    return;
+  }
   if (cmd.type === "place") {
     if (setupActor(state) !== "yellow") return; // guest is yellow
     const res = placeSetupCar(state, cmd.slotId);
@@ -467,12 +597,15 @@ async function handleHostCommand(cmd) {
     return;
   }
   if (cmd.type === "rematch") {
+    statsRecorded = false;
     showOnlineSeat();
   }
 }
 
 async function applyGuestState(data) {
   if (net.role !== "guest") return;
+  lastHostStateAt = Date.now();
+  if (data.net?.hostName) net.oppName = data.net.hostName;
 
   if (data.phase === "lobby") {
     state = emptyLobbyState(data.message || "已加入，等待房主选择先手…");
@@ -597,7 +730,7 @@ function syncChrome() {
   const status = describeStatus();
   hintEl.textContent = state.message || `${status.who}：${status.action}`;
   if (isOnline() && net.code) {
-    seedEl.textContent = `房间 ${net.code} · 你是${TEAMS[net.myTeam].name}`;
+    seedEl.textContent = `房间 ${net.code} · ${net.myName || displayName()}`;
   } else {
     seedEl.textContent = state.seed ? `种子 ${state.seed}` : "";
   }
@@ -609,6 +742,18 @@ function syncChrome() {
   $("#statusAction").textContent = status.action;
 
   const actor = state.phase === "setup" ? setupActor(state) : null;
+  const redLabel = isOnline()
+    ? net.myTeam === "red"
+      ? net.myName || "红方"
+      : net.oppName || "红方"
+    : localNames.red;
+  const yellowLabel = isOnline()
+    ? net.myTeam === "yellow"
+      ? net.myName || "黄方"
+      : net.oppName || "黄方"
+    : localNames.yellow;
+  if ($("#name-red")) $("#name-red").textContent = redLabel;
+  if ($("#name-yellow")) $("#name-yellow").textContent = yellowLabel;
 
   for (const team of ["red", "yellow"]) {
     const panel = $(`#panel-${team}`);
@@ -656,21 +801,27 @@ function syncUI() {
 }
 
 function showMenu() {
-  destroyNet();
+  destroyNet({ notify: false });
   animating = false;
+  statsRecorded = false;
   state = createMatch();
   state.phase = "menu";
+  const profile = loadProfile();
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "menu";
   overlayEl.innerHTML = `
     <div class="card">
       <h1>地狱上班路</h1>
       <p class="sub">1v1 · 先逃出 3 辆车获胜</p>
+      <label class="name-label">你的昵称
+        <input id="playerName" class="room-input" maxlength="12" placeholder="起个名字" value="${profile.name || ""}" />
+      </label>
+      <p class="meta" id="statsLine">${statsText(profile)}</p>
       <ul class="rules">
         <li>车只能沿长轴滑动，撞到障碍或其他车才停</li>
         <li>可动己方车，或对方<strong>刚动过</strong>之外的中立车</li>
-        <li>碰到棋盘边缘即逃脱；每人累计 1 分钟</li>
         <li>联机：房主红方，好友输入房间码加入（黄方）</li>
+        <li>仅完整结束的对局计入战绩；中途退出不统计</li>
       </ul>
       <div class="row">
         <button class="primary" id="btnLocal">本地热座</button>
@@ -681,18 +832,26 @@ function showMenu() {
         <button id="btnMute">${Audio.isMuted() ? "开启声音" : "静音"}</button>
       </div>
     </div>`;
+  const nameInput = $("#playerName");
+  nameInput?.addEventListener("change", () => {
+    const n = String(nameInput.value || "").trim().slice(0, 12);
+    if (n) setPlayerName(n);
+  });
   $("#btnLocal").onclick = () => {
     Audio.unlock();
+    if (!applyNameFromInput(nameInput)) return;
     Audio.play("click");
     showSeat();
   };
   $("#btnCreate").onclick = () => {
     Audio.unlock();
+    if (!applyNameFromInput(nameInput)) return;
     Audio.play("click");
     startHostRoom();
   };
   $("#btnJoin").onclick = () => {
     Audio.unlock();
+    if (!applyNameFromInput(nameInput)) return;
     Audio.play("click");
     showJoin();
   };
@@ -707,6 +866,9 @@ function showMenu() {
 
 function showSeat() {
   animating = false;
+  statsRecorded = false;
+  const me = displayName();
+  localNames = { red: me, yellow: "对手" };
   state = createMatch();
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "seat";
@@ -714,7 +876,7 @@ function showSeat() {
     <div class="card">
       <h2>选择先手</h2>
       <p class="sub">
-        <strong>后手</strong>为<strong>先手</strong>指定 3 个落点，再由先手选自己最后 1 个；剩余 4 个自动归后手。
+        你是 <strong>${me}</strong>（红方）。后手为先手指定 3 个落点，再由先手选自己最后 1 个；剩余 4 个自动归后手。
       </p>
       <div class="row">
         <button class="primary red" id="btnRedFirst">红方先手</button>
@@ -743,19 +905,23 @@ function showSeat() {
 
 function showOnlineSeat() {
   animating = false;
+  statsRecorded = false;
   state = createMatch();
   state.net = {
     room: net.code,
     hostTeam: "red",
     guestTeam: "yellow",
     guestJoined: true,
+    hostName: net.myName,
+    guestName: net.oppName,
   };
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "seat";
+  const opp = net.oppName || "黄方";
   overlayEl.innerHTML = `
     <div class="card">
       <h2>选择先手</h2>
-      <p class="sub">你是房主（红方），好友是黄方。选定后开始布置。</p>
+      <p class="sub">你是房主 <strong>${net.myName || "红方"}</strong>，好友 <strong>${opp}</strong> 是黄方。选定后开始布置。</p>
       <div class="row">
         <button class="primary red" id="btnRedFirst">红方先手</button>
         <button class="primary yellow" id="btnYellowFirst">黄方先手</button>
@@ -778,6 +944,8 @@ function showOnlineSeat() {
 }
 
 async function startHostRoom() {
+  net.myName = displayName();
+  net.oppName = "";
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "lobby";
   overlayEl.innerHTML = `
@@ -785,6 +953,7 @@ async function startHostRoom() {
       <h2>创建房间</h2>
       <p class="sub" id="lobbyStatus">正在连接联机服务…</p>
       <p class="room-code" id="lobbyCode">······</p>
+      <p class="meta">房主：${net.myName}（红方）</p>
       <div class="row">
         <button class="primary" id="btnCopy" disabled>复制房间码</button>
         <button id="btnCancelLobby">取消</button>
@@ -803,17 +972,26 @@ async function startHostRoom() {
         const el = $("#lobbyStatus");
         if (el) el.textContent = t;
       },
-      onPeerJoined: () => {
+      onPeerJoined: (msg) => {
         if (net.guestJoined) return;
         net.guestJoined = true;
+        lastGuestHb = Date.now();
+        if (msg?.name) net.oppName = String(msg.name).slice(0, 12);
         Audio.play("turn");
-        showToast("好友已加入", "yellow");
+        showToast(`${net.oppName || "好友"}已加入`, "yellow");
         showOnlineSeat();
       },
       onCommand: (cmd) => {
         handleHostCommand(cmd);
       },
+      onPeerLeft: () => peerLeftSafe(),
       onError: (e) => {
+        if (state?.phase === "result" || overlayEl.dataset.mode === "abandoned")
+          return;
+        if (net.guestJoined && state && state.phase !== "menu") {
+          peerLeftSafe();
+          return;
+        }
         showToast(e.message || "联机错误");
       },
     });
@@ -840,6 +1018,7 @@ async function startHostRoom() {
         Audio.play("click");
       };
     }
+    startHeartbeat();
     syncChrome();
   } catch (e) {
     overlayEl.innerHTML = `
@@ -879,15 +1058,23 @@ function showJoin() {
 async function doJoin(code) {
   const status = $("#joinStatus");
   if (status) status.textContent = "连接中…";
+  const myName = displayName();
   try {
     const session = await joinRoom(code, {
+      playerName: myName,
       onStatus: (t) => {
         if (status) status.textContent = t;
       },
       onState: (data) => applyGuestState(data),
+      onPeerLeft: () => peerLeftSafe(),
       onError: (e) => {
+        if (overlayEl.dataset.mode === "abandoned") return;
+        if (state && state.phase !== "menu" && state.phase !== "result") {
+          peerLeftSafe();
+          return;
+        }
         showToast(e.message || "加入失败");
-        destroyNet();
+        destroyNet({ notify: false });
         showMenu();
       },
     });
@@ -896,7 +1083,9 @@ async function doJoin(code) {
     net.code = session.code;
     net.session = session;
     net.guestJoined = true;
+    net.myName = myName;
     state = emptyLobbyState("已加入，等待房主选择先手…");
+    startHeartbeat();
     showGuestWaiting();
     syncChrome();
   } catch (e) {
@@ -911,7 +1100,7 @@ function showGuestWaiting() {
     <div class="card">
       <h2>已加入房间</h2>
       <p class="room-code">${net.code || ""}</p>
-      <p class="sub">你是黄方。等待房主选择先手并开始布置…</p>
+      <p class="sub">你是 <strong>${net.myName || "黄方"}</strong>（黄方）。等待房主选择先手并开始布置…</p>
       <button id="btnLeave">离开房间</button>
     </div>`;
   $("#btnLeave").onclick = () => {
@@ -922,8 +1111,23 @@ function showGuestWaiting() {
 }
 
 function showResult() {
+  recordOutcomeIfNeeded();
   const w = state.stats.winner;
-  const title = w ? `${TEAMS[w].name} 获胜` : "平局";
+  const redName =
+    (isOnline()
+      ? net.myTeam === "red"
+        ? net.myName
+        : net.oppName
+      : localNames.red) || "红方";
+  const yellowName =
+    (isOnline()
+      ? net.myTeam === "yellow"
+        ? net.myName
+        : net.oppName
+      : localNames.yellow) || "黄方";
+  const title = w
+    ? `${w === "red" ? redName : yellowName} 获胜`
+    : "平局";
   if (!w) Audio.play("draw");
 
   const reasonMap = {
@@ -931,6 +1135,7 @@ function showResult() {
     "time-score": "双方时间耗尽，按逃脱数判定",
     draw: "逃脱数相同",
   };
+  const profile = loadProfile();
 
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "result";
@@ -939,7 +1144,7 @@ function showResult() {
       <h2 class="${w || "draw"}">${title}</h2>
       <p class="sub">${reasonMap[state.stats.reason] || state.stats.reason || ""}</p>
       <table class="stats">
-        <thead><tr><th></th><th>红方</th><th>黄方</th></tr></thead>
+        <thead><tr><th></th><th>${redName}</th><th>${yellowName}</th></tr></thead>
         <tbody>
           <tr><td>逃脱</td><td>${state.escapes.red}</td><td>${state.escapes.yellow}</td></tr>
           <tr><td>总手数</td><td>${state.stats.moves.red}</td><td>${state.stats.moves.yellow}</td></tr>
@@ -949,6 +1154,7 @@ function showResult() {
         </tbody>
       </table>
       <p class="meta">对局 ${fmtTime(state.stats.durationMs)}${isOnline() ? ` · 房间 ${net.code}` : ` · 种子 ${state.seed}`}</p>
+      <p class="meta">${statsText(profile)}</p>
       <div class="row">
         <button class="primary" id="btnAgain">再来一局</button>
         <button id="btnHome">回首页</button>
@@ -956,6 +1162,7 @@ function showResult() {
     </div>`;
   $("#btnAgain").onclick = () => {
     Audio.play("click");
+    statsRecorded = false;
     if (net.role === "host") {
       showOnlineSeat();
     } else if (net.role === "guest") {

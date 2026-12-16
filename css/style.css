@@ -596,6 +596,22 @@ button.ghost {
   text-align: center;
 }
 
+.name-label {
+  display: block;
+  margin: 10px 0 4px;
+  color: var(--muted);
+  font-size: 0.9rem;
+  text-align: left;
+}
+
+.name-label .room-input {
+  margin: 6px 0 0;
+  letter-spacing: normal;
+  text-transform: none;
+  font-size: 1.05rem;
+  text-align: left;
+}
+
 .stats {
   width: 100%;
   border-collapse: collapse;

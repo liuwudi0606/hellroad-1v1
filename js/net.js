@@ -1,6 +1,6 @@
 /**
- * 房间码联机（MQTT 公共 broker，无需自建服务器）
- * 主机权威：处理指令并广播状态；客机只发指令、收状态。
+ * 房间码联机（MQTT 公共 broker）
+ * 主机权威；支持离开通知与心跳掉线检测。
  */
 
 const BROKERS = [
@@ -49,7 +49,7 @@ function connectMqtt(mqtt) {
     new Promise((resolve, reject) => {
       const client = mqtt.connect(url, {
         connectTimeout: 8000,
-        reconnectPeriod: 2000,
+        reconnectPeriod: 0, // 不自动重连：掉线即视为退出，不恢复进度
         clean: true,
         clientId: `hr_${Math.random().toString(16).slice(2, 10)}`,
       });
@@ -78,8 +78,17 @@ function connectMqtt(mqtt) {
   })();
 }
 
+function sub(client, topic) {
+  return new Promise((resolve, reject) => {
+    client.subscribe(topic, { qos: 0 }, (err) => {
+      if (err) reject(err);
+      else resolve();
+    });
+  });
+}
+
 /**
- * @param {{ onPeerJoined: Function, onCommand: Function, onStatus: Function, onError: Function }} handlers
+ * @param {{ onPeerJoined: Function, onCommand: Function, onStatus: Function, onError: Function, onPeerLeft: Function }} handlers
  */
 export async function createRoom(handlers) {
   const code = makeRoomCode();
@@ -89,6 +98,7 @@ export async function createRoom(handlers) {
 
   const st = topicState(code);
   const cm = topicCmd(code);
+  let closed = false;
 
   await sub(client, cm);
   client.on("message", (_topic, buf) => {
@@ -102,23 +112,58 @@ export async function createRoom(handlers) {
       handlers.onPeerJoined?.(msg);
       return;
     }
+    if (msg.type === "leave") {
+      handlers.onPeerLeft?.(msg);
+      return;
+    }
     handlers.onCommand?.(msg);
   });
 
+  client.on("close", () => {
+    if (!closed) handlers.onError?.(new Error("联机连接已断开"));
+  });
+
   function sendState(stateObj) {
+    if (closed) return;
     client.publish(st, JSON.stringify(stateObj), { qos: 0, retain: true });
   }
 
-  function destroy() {
+  function announceLeave() {
+    if (closed) return;
     try {
-      client.publish(st, "", { qos: 0, retain: true });
+      sendState({
+        phase: "abandoned",
+        message: "对方已退出",
+        net: { room: code, abandoned: true },
+      });
     } catch {
       /* ignore */
     }
-    client.end(true);
   }
 
-  // 大厅占位，方便客机确认房间存在
+  function destroy(opts = {}) {
+    if (closed) return;
+    closed = true;
+    if (opts.notify !== false) announceLeave();
+    try {
+      // 稍后再清 retain，让对方先收到 abandoned
+      setTimeout(() => {
+        try {
+          client.publish(st, "", { qos: 0, retain: true });
+        } catch {
+          /* ignore */
+        }
+        client.end(true);
+      }, 400);
+    } catch {
+      try {
+        client.end(true);
+      } catch {
+        /* ignore */
+      }
+    }
+  }
+
   sendState({
     phase: "lobby",
     net: { hostReady: true, guestReady: false, room: code },
@@ -130,7 +175,7 @@ export async function createRoom(handlers) {
 
 /**
  * @param {string} code
- * @param {{ onState: Function, onStatus: Function, onError: Function }} handlers
+ * @param {{ onState: Function, onStatus: Function, onError: Function, onPeerLeft: Function }} handlers
  */
 export async function joinRoom(code, handlers) {
   const room = String(code || "")
@@ -145,12 +190,13 @@ export async function joinRoom(code, handlers) {
 
   const st = topicState(room);
   const cm = topicCmd(room);
+  let closed = false;
 
   await sub(client, st);
   client.on("message", (_topic, buf) => {
     const text = buf.toString();
     if (!text) {
-      handlers.onError?.(new Error("房间不存在或已关闭"));
+      if (!closed) handlers.onPeerLeft?.({ reason: "closed" });
       return;
     }
     let msg;
@@ -159,28 +205,44 @@ export async function joinRoom(code, handlers) {
     } catch {
       return;
     }
+    if (msg.phase === "abandoned") {
+      handlers.onPeerLeft?.(msg);
+      return;
+    }
     handlers.onState?.(msg);
   });
 
+  client.on("close", () => {
+    if (!closed) handlers.onError?.(new Error("联机连接已断开"));
+  });
+
   function sendCommand(cmd) {
+    if (closed) return;
     client.publish(cm, JSON.stringify(cmd), { qos: 0, retain: false });
   }
 
-  // 打招呼
-  sendCommand({ type: "hello", at: Date.now() });
+  sendCommand({
+    type: "hello",
+    at: Date.now(),
+    name: handlers.playerName || "玩家",
+  });
 
-  function destroy() {
-    client.end(true);
+  function destroy(opts = {}) {
+    if (closed) return;
+    closed = true;
+    if (opts.notify !== false) {
+      try {
+        sendCommand({ type: "leave", at: Date.now() });
+      } catch {
+        /* ignore */
+      }
+    }
+    try {
+      client.end(true);
+    } catch {
+      /* ignore */
+    }
   }
 
   return { code: room, role: "guest", sendCommand, destroy, client };
-}
-
-function sub(client, topic) {
-  return new Promise((resolve, reject) => {
-    client.subscribe(topic, { qos: 0 }, (err) => {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
 }
