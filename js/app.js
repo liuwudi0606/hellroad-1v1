@@ -256,13 +256,26 @@ function publishState(fx = null) {
   state.fx = null;
 }
 
+function escapeAttr(s) {
+  return String(s)
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;");
+}
+
+/** 输入框优先；空则用已保存昵称。起过一次后不用每次重填。 */
 function applyNameFromInput(inputEl) {
-  const name = String(inputEl?.value || "").trim().slice(0, 12);
+  const typed = String(inputEl?.value || "").trim().slice(0, 12);
+  const saved = String(loadProfile().name || "").trim().slice(0, 12);
+  const name = typed || saved;
   if (!name) {
-    showToast("请先填写昵称");
+    showToast("请先起个昵称");
+    inputEl?.focus();
     return null;
   }
-  setPlayerName(name);
+  if (typed && typed !== saved) setPlayerName(typed);
+  else if (!saved) setPlayerName(name);
+  if (inputEl && inputEl.value.trim() !== name) inputEl.value = name;
   return name;
 }
 
@@ -913,14 +926,15 @@ function showMenu() {
   state = createMatch();
   state.phase = "menu";
   const profile = loadProfile();
+  const savedName = profile.name || "";
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "menu";
   overlayEl.innerHTML = `
     <div class="card">
       <h1>地狱上班路</h1>
       <p class="sub">1v1 · 先逃出 3 辆车获胜</p>
-      <label class="name-label">你的昵称
-        <input id="playerName" class="room-input" maxlength="12" placeholder="起个名字" value="${profile.name || ""}" />
+      <label class="name-label">${savedName ? "昵称（已记住，想改再改）" : "起个昵称（会自动记住）"}
+        <input id="playerName" class="room-input" maxlength="12" placeholder="例如：小明" value="${escapeAttr(savedName)}" />
       </label>
       <p class="meta" id="statsLine">${statsText(profile)}</p>
       <ul class="rules">
@@ -939,10 +953,13 @@ function showMenu() {
       </div>
     </div>`;
   const nameInput = $("#playerName");
-  nameInput?.addEventListener("change", () => {
-    const n = String(nameInput.value || "").trim().slice(0, 12);
+  if (nameInput && savedName) nameInput.value = savedName;
+  const persistName = () => {
+    const n = String(nameInput?.value || "").trim().slice(0, 12);
     if (n) setPlayerName(n);
-  });
+  };
+  nameInput?.addEventListener("change", persistName);
+  nameInput?.addEventListener("blur", persistName);
   $("#btnLocal").onclick = () => {
     Audio.unlock();
     if (!applyNameFromInput(nameInput)) return;
