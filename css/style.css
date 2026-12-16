@@ -613,6 +613,12 @@ button.ghost {
   background: transparent;
 }
 
+button.seat-back {
+  display: block;
+  width: 100%;
+  margin-top: 18px;
+}
+
 #overlay {
   position: fixed;
   inset: 0;

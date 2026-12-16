@@ -933,7 +933,7 @@ function showMenu() {
     <div class="card">
       <h1>地狱上班路</h1>
       <p class="sub">1v1 · 先逃出 3 辆车获胜</p>
-      <label class="name-label">${savedName ? "昵称（已记住，想改再改）" : "起个昵称（会自动记住）"}
+      <label class="name-label">昵称
         <input id="playerName" class="room-input" maxlength="12" placeholder="例如：小明" value="${escapeAttr(savedName)}" />
       </label>
       <p class="meta" id="statsLine">${statsText(profile)}</p>
@@ -1005,7 +1005,7 @@ function showSeat() {
         <button class="primary red" id="btnRedFirst">红方先手</button>
         <button class="primary yellow" id="btnYellowFirst">黄方先手</button>
       </div>
-      <button class="ghost" id="btnBack">返回</button>
+      <button class="ghost seat-back" id="btnBack">返回</button>
       <p class="meta">布局种子 ${state.seed} · 密度 ${(state.layoutMeta.fill * 100).toFixed(0)}%</p>
     </div>`;
   const enterSetup = (redFirst) => {
