@@ -581,7 +581,7 @@ function renderBoard() {
   frame.style.height = `${(CENTER.r1 - CENTER.r0 + 1) * size}px`;
   boardEl.appendChild(frame);
 
-  // 选先手预览 / 布置阶段：都能看见 8 个落点；只有布置且轮到自己才能点
+  // 选先手预览 / 布置阶段：未放的落点显示标记；已放的只显示彩色车（不再叠灰层）
   if (
     (state.phase === "setup" || state.phase === "seat") &&
     state.slots?.length
@@ -590,11 +590,11 @@ function renderBoard() {
     const canPlace =
       state.phase === "setup" && canActNow() && !animating;
     for (const slot of state.slots) {
-      const filled = !!state.setup?.placed?.[slot.id];
-      const interactive = canPlace && !filled;
+      if (state.setup?.placed?.[slot.id]) continue;
+      const interactive = canPlace;
       const mark = document.createElement(interactive ? "button" : "div");
       if (interactive) mark.type = "button";
-      const tone = filled ? "filled" : owner || "preview-slot";
+      const tone = owner || "preview-slot";
       mark.className = `slot-btn ${tone}${interactive ? "" : " preview"}`;
       mark.style.left = `${slot.c * size}px`;
       mark.style.top = `${slot.r * size}px`;
@@ -602,10 +602,7 @@ function renderBoard() {
       const h = slot.orient === "V" ? 2 : 1;
       mark.style.width = `${w * size}px`;
       mark.style.height = `${h * size}px`;
-      if (filled) {
-        mark.title = "已放置";
-        mark.textContent = "";
-      } else if (interactive) {
+      if (interactive) {
         mark.title = `放置${TEAMS[owner].name}车辆`;
         mark.textContent = "＋";
         mark.addEventListener("click", () => onPlaceSlot(slot.id));
