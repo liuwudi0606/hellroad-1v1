@@ -2,12 +2,16 @@ import * as Audio from "./audio.js";
 import {
   BOARD_SIZE,
   CENTER,
+  DEFAULT_SETTINGS,
   TEAMS,
+  TURN_TIME_OPTIONS_MS,
   WIN_ESCAPES,
+  WIN_ESCAPES_OPTIONS,
   applyMove,
   canControl,
   createMatch,
   legalMovesFor,
+  normalizeSettings,
   placeSetupCar,
   setupActor,
   setupOwner,
@@ -89,6 +93,85 @@ function fmtTime(ms) {
   const m = Math.floor(s / 60);
   const r = s % 60;
   return `${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
+}
+
+const SETTINGS_KEY = "hellroad-match-settings";
+
+/** 房主/本地当前选用的对局设置（开局写入 createMatch） */
+let matchSettings = loadSavedSettings();
+
+function loadSavedSettings() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "null");
+    return normalizeSettings(raw || DEFAULT_SETTINGS);
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(settings) {
+  matchSettings = normalizeSettings(settings);
+  try {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify(matchSettings));
+  } catch {
+    /* ignore */
+  }
+  return matchSettings;
+}
+
+function settingsSummary(settings) {
+  const s = normalizeSettings(settings || matchSettings);
+  const sec = Math.round(s.turnTimeMs / 1000);
+  return `单回合 ${sec} 秒 · 逃出 ${s.winEscapes} 辆获胜`;
+}
+
+function settingsFormHtml(settings, { disabled = false } = {}) {
+  const s = normalizeSettings(settings || matchSettings);
+  const dis = disabled ? "disabled" : "";
+  const turnOpts = TURN_TIME_OPTIONS_MS.map((ms) => {
+    const sec = Math.round(ms / 1000);
+    const sel = ms === s.turnTimeMs ? "selected" : "";
+    return `<option value="${ms}" ${sel}>${sec} 秒</option>`;
+  }).join("");
+  const winOpts = WIN_ESCAPES_OPTIONS.map((n) => {
+    const sel = n === s.winEscapes ? "selected" : "";
+    return `<option value="${n}" ${sel}>${n} 辆</option>`;
+  }).join("");
+  return `
+    <section class="settings-block">
+      <h3>对局设置</h3>
+      <p class="settings-hint">超时指<strong>本回合</strong>用尽即判负，不是全场累计。</p>
+      <label class="name-label">单回合限时
+        <select id="setTurnTime" class="room-select" ${dis}>${turnOpts}</select>
+      </label>
+      <label class="name-label">获胜逃脱数
+        <select id="setWinEscapes" class="room-select" ${dis}>${winOpts}</select>
+      </label>
+    </section>`;
+}
+
+function readSettingsFromDom() {
+  const turnEl = $("#setTurnTime");
+  const winEl = $("#setWinEscapes");
+  return normalizeSettings({
+    turnTimeMs: turnEl ? Number(turnEl.value) : matchSettings.turnTimeMs,
+    winEscapes: winEl ? Number(winEl.value) : matchSettings.winEscapes,
+  });
+}
+
+function bindSettingsForm({ onChange } = {}) {
+  const turnEl = $("#setTurnTime");
+  const winEl = $("#setWinEscapes");
+  const sync = () => {
+    const next = saveSettings(readSettingsFromDom());
+    onChange?.(next);
+  };
+  turnEl?.addEventListener("change", sync);
+  winEl?.addEventListener("change", sync);
+}
+
+function winNeed(stateObj = state) {
+  return stateObj?.winEscapes || matchSettings.winEscapes || WIN_ESCAPES;
 }
 
 function isCompactUi() {
@@ -504,7 +587,8 @@ function startHeartbeat() {
   }, 2500);
 }
 
-function emptyLobbyState(message) {
+function emptyLobbyState(message, settings = matchSettings) {
+  const s = normalizeSettings(settings);
   return {
     seed: 0,
     layoutMeta: null,
@@ -518,8 +602,11 @@ function emptyLobbyState(message) {
     lastMovedNeutralId: null,
     escapes: { red: 0, yellow: 0 },
     escapedIds: { red: [], yellow: [] },
-    timeLeft: { red: 60000, yellow: 60000 },
-    timeBank: 60000,
+    timeLeft: { red: s.turnTimeMs, yellow: s.turnTimeMs },
+    turnTimeMs: s.turnTimeMs,
+    winEscapes: s.winEscapes,
+    timeBank: s.turnTimeMs,
+    settings: s,
     stats: {
       moves: { red: 0, yellow: 0 },
       neutralsMoved: { red: 0, yellow: 0 },
@@ -744,7 +831,7 @@ async function finishMoveEffects(piece, res) {
     const team = piece.team;
     const n = state.escapes[team];
     Audio.play("escape");
-    showToast(`${TEAMS[team].name} 逃脱成功！（${n}/${WIN_ESCAPES}）`, team);
+    showToast(`${TEAMS[team].name} 逃脱成功！（${n}/${winNeed()}）`, team);
     syncUI();
     if (res.win) {
       await waitMs(700);
@@ -893,13 +980,23 @@ async function applyGuestState(data) {
   if (data.net?.hostName) net.oppName = data.net.hostName;
 
   if (data.phase === "lobby") {
-    state = emptyLobbyState(data.message || "已加入，等待房主开始…");
+    const lobbySettings = normalizeSettings(
+      data.settings || {
+        turnTimeMs: data.turnTimeMs ?? data.timeBank,
+        winEscapes: data.winEscapes,
+      }
+    );
+    state = emptyLobbyState(
+      data.message || "已加入，等待房主开始…",
+      lobbySettings
+    );
     state.net = data.net;
     syncChrome();
     showGuestWaiting({
       title: "已加入房间",
       detail: data.message || "等待房主开始并选择先手…",
       showBoard: false,
+      settings: lobbySettings,
     });
     return;
   }
@@ -912,6 +1009,7 @@ async function applyGuestState(data) {
       title: "房主正在选择先手",
       detail: "棋盘已生成，选定后开始布置落点。你可以先查看布局。",
       showBoard: true,
+      settings: state.settings,
     });
     return;
   }
@@ -964,7 +1062,7 @@ async function applyGuestState(data) {
     const n = state.escapes[fx.team];
     if (n > (prevEsc[fx.team] || 0)) {
       Audio.play("escape");
-      showToast(`${TEAMS[fx.team].name} 逃脱成功！（${n}/${WIN_ESCAPES}）`, fx.team);
+      showToast(`${TEAMS[fx.team].name} 逃脱成功！（${n}/${winNeed()}）`, fx.team);
     }
   }
 
@@ -1127,8 +1225,25 @@ function syncChrome() {
       }
     }
     $(`#task-${team}`).textContent = status.tasks[team] || "";
-    $(`#escapes-${team}`).textContent = `${state.escapes?.[team] || 0} / ${WIN_ESCAPES}`;
-    $(`#time-${team}`).textContent = fmtTime(state.timeLeft?.[team] || 0);
+    $(`#escapes-${team}`).textContent = `${state.escapes?.[team] || 0} / ${winNeed()}`;
+    const turnMs = state.turnTimeMs || matchSettings.turnTimeMs;
+    const left = state.timeLeft?.[team];
+    const showMs =
+      state.phase === "play" && state.turn === team
+        ? left ?? turnMs
+        : turnMs;
+    const timeEl = $(`#time-${team}`);
+    timeEl.textContent = fmtTime(showMs);
+    timeEl.classList.toggle(
+      "time-active",
+      state.phase === "play" && state.turn === team
+    );
+    timeEl.classList.toggle(
+      "time-low",
+      state.phase === "play" &&
+        state.turn === team &&
+        (left ?? turnMs) <= 10_000
+    );
   }
 
   if (linkHint) {
@@ -1172,6 +1287,7 @@ function showMenu() {
       <ul class="rules">
         <li>车只能沿长轴滑动，撞到障碍或其他车才停</li>
         <li>可动己方车，或对方<strong>刚动过</strong>之外的中立车</li>
+        <li>默认逃出 3 辆获胜；<strong>单回合</strong>超时即判负（可在房间设置改）</li>
         <li>联机：房主红方，好友输入房间码加入（黄方）</li>
         <li>仅完整结束的对局计入战绩；中途退出不统计</li>
       </ul>
@@ -1265,24 +1381,40 @@ function showSeat() {
   statsRecorded = false;
   const me = displayName();
   localNames = { red: me, yellow: "对手" };
-  state = createMatch();
+  matchSettings = loadSavedSettings();
+  state = createMatch({ settings: matchSettings });
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "seat";
   overlayEl.innerHTML = `
     <div class="card">
-      <h2>选择先手</h2>
+      <h2>本地对战</h2>
       <p class="sub">
         你是 <strong>${me}</strong>（红方）。后手为先手指定 3 个落点，再由先手选自己最后 1 个；剩余 4 个自动归后手。
       </p>
+      ${settingsFormHtml(matchSettings)}
+      <h3 class="settings-subhead">选择先手</h3>
       <div class="row">
         <button class="primary red" id="btnRedFirst">红方先手</button>
         <button class="primary yellow" id="btnYellowFirst">黄方先手</button>
       </div>
       <button class="ghost seat-back" id="btnBack">返回</button>
-      <p class="meta">布局种子 ${state.seed} · 密度 ${(state.layoutMeta.fill * 100).toFixed(0)}%</p>
+      <p class="meta" id="seatMeta">布局种子 ${state.seed} · ${settingsSummary(matchSettings)}</p>
     </div>`;
+  bindSettingsForm({
+    onChange: (s) => {
+      state = createMatch({ settings: s, seed: state.seed });
+      const meta = $("#seatMeta");
+      if (meta) {
+        meta.textContent = `布局种子 ${state.seed} · ${settingsSummary(s)}`;
+      }
+      renderBoard();
+      syncChrome();
+    },
+  });
   const enterSetup = (redFirst) => {
     Audio.play("click");
+    const s = saveSettings(readSettingsFromDom());
+    state = createMatch({ settings: s, seed: state.seed });
     startSeat(state, redFirst);
     overlayEl.hidden = true;
     overlayEl.dataset.mode = "";
@@ -1302,7 +1434,8 @@ function showSeat() {
 function showOnlineSeat() {
   animating = false;
   statsRecorded = false;
-  state = createMatch();
+  const s = saveSettings(readSettingsFromDom());
+  state = createMatch({ settings: s });
   state.phase = "seat";
   state.message = "房主正在选择先手…";
   state.net = {
@@ -1323,14 +1456,45 @@ function showOnlineSeat() {
     <div class="card">
       <h2>选择先手</h2>
       <p class="sub">你是房主 <strong>${net.myName || "红方"}</strong>，好友 <strong>${opp}</strong> 是黄方。选定后开始布置。</p>
+      ${settingsFormHtml(s)}
       <div class="row">
         <button class="primary red" id="btnRedFirst">红方先手</button>
         <button class="primary yellow" id="btnYellowFirst">黄方先手</button>
       </div>
-      <p class="meta">房间 ${net.code} · 种子 ${state.seed}</p>
+      <p class="meta" id="seatMeta">房间 ${net.code} · ${settingsSummary(s)}</p>
     </div>`;
+  bindSettingsForm({
+    onChange: (next) => {
+      state = createMatch({ settings: next, seed: state.seed });
+      state.phase = "seat";
+      state.message = "房主正在选择先手…";
+      state.net = {
+        room: net.code,
+        hostTeam: "red",
+        guestTeam: "yellow",
+        guestJoined: true,
+        hostName: net.myName,
+        guestName: net.oppName,
+      };
+      const meta = $("#seatMeta");
+      if (meta) meta.textContent = `房间 ${net.code} · ${settingsSummary(next)}`;
+      publishState();
+      renderBoard();
+      syncChrome();
+    },
+  });
   const enterSetup = (redFirst) => {
     Audio.play("click");
+    const next = saveSettings(readSettingsFromDom());
+    state = createMatch({ settings: next, seed: state.seed });
+    state.net = {
+      room: net.code,
+      hostTeam: "red",
+      guestTeam: "yellow",
+      guestJoined: true,
+      hostName: net.myName,
+      guestName: net.oppName,
+    };
     startSeat(state, redFirst);
     overlayEl.hidden = true;
     overlayEl.dataset.mode = "";
@@ -1348,6 +1512,7 @@ function showOnlineSeat() {
 async function startHostRoom() {
   net.myName = displayName();
   net.oppName = "";
+  matchSettings = loadSavedSettings();
   setLinkHint("正在连接…");
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "lobby";
@@ -1357,6 +1522,8 @@ async function startHostRoom() {
       <p class="sub" id="lobbyStatus">正在连接…</p>
       <p class="room-code" id="lobbyCode">······</p>
       <p class="meta">房主：${net.myName}（红方）</p>
+      ${settingsFormHtml(matchSettings)}
+      <p class="meta" id="lobbySettingsMeta">${settingsSummary(matchSettings)}</p>
       <div class="row">
         <button class="primary" id="btnCopyLink" disabled>复制邀请链接</button>
         <button id="btnCopy" disabled>复制房间码</button>
@@ -1371,6 +1538,16 @@ async function startHostRoom() {
     destroyNet();
     showMenu();
   };
+
+  const pushLobbySettings = () => {
+    if (!net.session || net.guestJoined) return;
+    const s = saveSettings(readSettingsFromDom());
+    state = emptyLobbyState("等待好友加入…", s);
+    const meta = $("#lobbySettingsMeta");
+    if (meta) meta.textContent = settingsSummary(s);
+    publishState();
+  };
+  bindSettingsForm({ onChange: () => pushLobbySettings() });
 
   try {
     const session = await createRoom({
@@ -1388,6 +1565,7 @@ async function startHostRoom() {
         setLinkHint("好友已加入");
         Audio.play("turn");
         showToast(`${net.oppName || "好友"}已加入`, "yellow");
+        saveSettings(readSettingsFromDom());
         showOnlineSeat();
       },
       onCommand: (cmd) => {
@@ -1414,7 +1592,7 @@ async function startHostRoom() {
     clearChat();
     setChatVisible(true);
     setLinkHint("等待好友加入");
-    state = emptyLobbyState("等待好友加入…");
+    state = emptyLobbyState("等待好友加入…", matchSettings);
     const codeEl = $("#lobbyCode");
     const statusEl = $("#lobbyStatus");
     const copyBtn = $("#btnCopy");
@@ -1438,6 +1616,7 @@ async function startHostRoom() {
         await copyText(share, "邀请链接已复制");
       };
     }
+    publishState();
     startHeartbeat();
     syncChrome();
   } catch (e) {
@@ -1546,6 +1725,9 @@ function showGuestWaiting(opts = {}) {
     opts.detail ||
     `你是 ${net.myName || "黄方"}（黄方）。等待房主开始…`;
   const showBoard = !!opts.showBoard;
+  const settingsText = settingsSummary(
+    opts.settings || state?.settings || matchSettings
+  );
 
   overlayEl.hidden = false;
   overlayEl.dataset.mode = showBoard ? "wait" : "lobby";
@@ -1557,6 +1739,7 @@ function showGuestWaiting(opts = {}) {
         <div class="wait-banner-copy">
           <strong id="lobbyStatusTitle">${title}</strong>
           <span id="lobbyStatus">${detail}</span>
+          <span class="wait-settings" id="guestSettingsMeta">${settingsText}</span>
         </div>
         <button type="button" id="btnLeave">离开</button>
       </div>`;
@@ -1566,6 +1749,7 @@ function showGuestWaiting(opts = {}) {
         <h2>${title}</h2>
         <p class="room-code">${net.code || ""}</p>
         <p class="sub" id="lobbyStatus">${detail}</p>
+        <p class="meta" id="guestSettingsMeta">房间设置：${settingsText}</p>
         <p class="meta">联机状态：正常</p>
         <button id="btnLeave">离开房间</button>
       </div>`;
@@ -1597,9 +1781,10 @@ function showResult() {
     : "平局";
   if (!w) Audio.play("draw");
 
+  const need = winNeed();
   const reasonMap = {
-    escape: "率先逃出 3 辆车",
-    timeout: "对方超时判负",
+    escape: `率先逃出 ${need} 辆车`,
+    timeout: "本回合超时判负",
     "time-score": "双方时间耗尽，按逃脱数判定",
     draw: "逃脱数相同",
   };
@@ -1619,9 +1804,9 @@ function showResult() {
           <tr><td>总手数</td><td>${state.stats.moves.red}</td><td>${state.stats.moves.yellow}</td></tr>
           <tr><td>动己方</td><td>${state.stats.ownMoved.red}</td><td>${state.stats.ownMoved.yellow}</td></tr>
           <tr><td>动中立</td><td>${state.stats.neutralsMoved.red}</td><td>${state.stats.neutralsMoved.yellow}</td></tr>
-          <tr><td>剩余时间</td><td>${fmtTime(state.timeLeft.red)}</td><td>${fmtTime(state.timeLeft.yellow)}</td></tr>
         </tbody>
       </table>
+      <p class="meta">${settingsSummary(state.settings || matchSettings)}</p>
       <p class="meta">对局 ${fmtTime(state.stats.durationMs)}${isOnline() ? ` · 房间 ${net.code}` : ` · 种子 ${state.seed}`}</p>
       <p class="meta">${statsText(profile)}</p>
       <div class="row">

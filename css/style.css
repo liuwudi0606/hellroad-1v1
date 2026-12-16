@@ -947,6 +947,68 @@ button.seat-back {
   text-align: left;
 }
 
+.settings-block {
+  margin: 12px 0 4px;
+  padding: 12px 12px 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(0, 0, 0, 0.18);
+  text-align: left;
+}
+
+.settings-block h3,
+.settings-subhead {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+  font-weight: 700;
+}
+
+.settings-subhead {
+  margin-top: 14px;
+}
+
+.settings-hint {
+  margin: 0 0 10px;
+  color: var(--muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.room-select {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 6px 0 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text);
+  font-size: 1rem;
+}
+
+.panel .time.time-active {
+  color: var(--team, var(--accent));
+}
+
+.panel .time.time-low {
+  color: #ff6b6b;
+  animation: time-pulse 1s ease-in-out infinite;
+}
+
+@keyframes time-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+.wait-settings {
+  display: block;
+  margin-top: 4px;
+  font-size: 0.78rem;
+  color: var(--muted);
+}
+
 .stats {
   width: 100%;
   border-collapse: collapse;

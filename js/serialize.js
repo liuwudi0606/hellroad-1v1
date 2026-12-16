@@ -1,6 +1,14 @@
 /** 对局状态序列化（联机同步用） */
 
+import { normalizeSettings } from "./engine.js";
+
 export function serializeState(state) {
+  const settings = normalizeSettings(
+    state.settings || {
+      turnTimeMs: state.turnTimeMs ?? state.timeBank,
+      winEscapes: state.winEscapes,
+    }
+  );
   return {
     seed: state.seed,
     layoutMeta: state.layoutMeta,
@@ -15,7 +23,10 @@ export function serializeState(state) {
     escapes: state.escapes,
     escapedIds: state.escapedIds,
     timeLeft: state.timeLeft,
-    timeBank: state.timeBank,
+    turnTimeMs: settings.turnTimeMs,
+    winEscapes: settings.winEscapes,
+    timeBank: settings.turnTimeMs,
+    settings,
     stats: state.stats,
     selectedId: null,
     message: state.message,
@@ -29,6 +40,12 @@ export function hydrateState(data) {
   for (const p of data.pieces || []) {
     pieces.set(p.id, { ...p });
   }
+  const settings = normalizeSettings(
+    data.settings || {
+      turnTimeMs: data.turnTimeMs ?? data.timeBank,
+      winEscapes: data.winEscapes,
+    }
+  );
   return {
     ...data,
     pieces,
@@ -41,7 +58,15 @@ export function hydrateState(data) {
       red: [...(data.escapedIds?.red || [])],
       yellow: [...(data.escapedIds?.yellow || [])],
     },
-    timeLeft: { ...data.timeLeft },
+    timeLeft: {
+      red: settings.turnTimeMs,
+      yellow: settings.turnTimeMs,
+      ...data.timeLeft,
+    },
+    turnTimeMs: settings.turnTimeMs,
+    winEscapes: settings.winEscapes,
+    timeBank: settings.turnTimeMs,
+    settings,
     stats: { ...data.stats },
     selectedId: null,
     fx: data.fx || null,

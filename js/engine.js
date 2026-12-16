@@ -19,13 +19,55 @@ export const TEAMS = {
   yellow: { id: "yellow", name: "黄方", color: "#f5d90a" },
 };
 
+/** 默认获胜逃脱数（可被房间设置覆盖） */
 export const WIN_ESCAPES = 3;
+/** @deprecated 旧累计时限；现为单回合默认秒数 */
 export const TIME_BANK_MS = 60_000;
+
+export const TURN_TIME_OPTIONS_MS = Object.freeze([
+  30_000, 45_000, 60_000, 90_000, 120_000,
+]);
+export const WIN_ESCAPES_OPTIONS = Object.freeze([2, 3, 4]);
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  turnTimeMs: 60_000,
+  winEscapes: 3,
+});
+
+export function normalizeSettings(raw = {}) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  let turnTimeMs = Number(src.turnTimeMs ?? src.timeBankMs ?? src.timeBank);
+  if (!Number.isFinite(turnTimeMs) || turnTimeMs <= 0) {
+    turnTimeMs = DEFAULT_SETTINGS.turnTimeMs;
+  }
+  if (!TURN_TIME_OPTIONS_MS.includes(turnTimeMs)) {
+    turnTimeMs = TURN_TIME_OPTIONS_MS.reduce((best, cur) =>
+      Math.abs(cur - turnTimeMs) < Math.abs(best - turnTimeMs) ? cur : best
+    );
+  }
+  let winEscapes = Number(src.winEscapes ?? WIN_ESCAPES);
+  if (!WIN_ESCAPES_OPTIONS.includes(winEscapes)) {
+    winEscapes = DEFAULT_SETTINGS.winEscapes;
+  }
+  return { turnTimeMs, winEscapes };
+}
+
+/** 每回合开始时重置双方显示为完整单回合时限（仅当前行棋方扣时） */
+export function armTurnClock(state) {
+  const ms = state.turnTimeMs || DEFAULT_SETTINGS.turnTimeMs;
+  state.timeLeft.red = ms;
+  state.timeLeft.yellow = ms;
+}
 
 export function createMatch(options = {}) {
   const seed = options.seed ?? ((Math.random() * 2 ** 32) >>> 0);
   const layout = generateLayout(seed);
-  const timeBank = options.timeBankMs ?? TIME_BANK_MS;
+  const settings = normalizeSettings(
+    options.settings || {
+      turnTimeMs: options.turnTimeMs ?? options.timeBankMs,
+      winEscapes: options.winEscapes,
+    }
+  );
 
   const pieces = new Map();
 
@@ -71,8 +113,12 @@ export function createMatch(options = {}) {
     lastMovedNeutralId: null,
     escapes: { red: 0, yellow: 0 },
     escapedIds: { red: [], yellow: [] },
-    timeLeft: { red: timeBank, yellow: timeBank },
-    timeBank,
+    timeLeft: { red: settings.turnTimeMs, yellow: settings.turnTimeMs },
+    turnTimeMs: settings.turnTimeMs,
+    winEscapes: settings.winEscapes,
+    /** 兼容旧字段名 */
+    timeBank: settings.turnTimeMs,
+    settings,
     stats: {
       moves: { red: 0, yellow: 0 },
       neutralsMoved: { red: 0, yellow: 0 },
@@ -241,13 +287,13 @@ export function applyMove(state, pieceId, destR, destC) {
 
   state.selectedId = null;
 
-  if (state.escapes[team] >= WIN_ESCAPES) {
+  const need = state.winEscapes || WIN_ESCAPES;
+  if (state.escapes[team] >= need) {
     endMatch(state, team, "escape");
     return { ok: true, escaped, win: true };
   }
 
   passTurn(state);
-  state.message = `${TEAMS[state.turn].name} 行动`;
   return { ok: true, escaped, win: false };
 }
 
@@ -255,12 +301,7 @@ export function passTurn(state) {
   if (state.phase !== "play") return;
   state.turn = state.turn === "red" ? "yellow" : "red";
   state.selectedId = null;
-
-  // 防守：若轮到已超时方，直接判负（正常应由 tickClock 先结束）
-  if (state.timeLeft[state.turn] <= 0) {
-    loseByTimeout(state, state.turn);
-    return;
-  }
+  armTurnClock(state);
   state.message = `${TEAMS[state.turn].name} 行动`;
 }
 
@@ -350,6 +391,7 @@ export function beginPlay(state) {
   state.phase = "play";
   state.turn = state.first;
   state.stats.startedAt = Date.now();
+  armTurnClock(state);
   state.message = `${TEAMS[state.turn].name} 行动`;
 }
 
