@@ -77,7 +77,7 @@ function connectMqtt(mqtt) {
         lastErr = e;
       }
     }
-    throw lastErr || new Error("无法连接联机服务器");
+    throw lastErr || new Error("连不上联机服务，请检查网络后重试");
   })();
 }
 
@@ -97,7 +97,7 @@ export async function createRoom(handlers) {
   const code = makeRoomCode();
   const mqtt = await loadMqtt();
   const client = await connectMqtt(mqtt);
-  handlers.onStatus?.("已连接，等待好友加入…");
+  handlers.onStatus?.("已连上，等待好友加入…");
 
   const st = topicState(code);
   const cm = topicCmd(code);
@@ -129,7 +129,7 @@ export async function createRoom(handlers) {
   });
 
   client.on("close", () => {
-    if (!closed) handlers.onError?.(new Error("联机连接已断开"));
+    if (!closed) handlers.onError?.(new Error("网络断开了"));
   });
 
   function sendState(stateObj) {
@@ -200,7 +200,7 @@ export async function joinRoom(code, handlers) {
   }
   const mqtt = await loadMqtt();
   const client = await connectMqtt(mqtt);
-  handlers.onStatus?.("已连接，同步房间…");
+  handlers.onStatus?.("已连上，正在同步房间…");
 
   const st = topicState(room);
   const cm = topicCmd(room);
@@ -240,7 +240,7 @@ export async function joinRoom(code, handlers) {
   });
 
   client.on("close", () => {
-    if (!closed) handlers.onError?.(new Error("联机连接已断开"));
+    if (!closed) handlers.onError?.(new Error("网络断开了"));
   });
 
   function sendCommand(cmd) {

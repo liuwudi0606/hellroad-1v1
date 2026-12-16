@@ -18,7 +18,10 @@ import {
 import { createRoom, joinRoom } from "./net.js";
 import {
   displayName,
+  formatDuration,
+  formatRecordTime,
   loadProfile,
+  outcomeLabel,
   recordFinishedGame,
   setPlayerName,
   statsText,
@@ -49,6 +52,11 @@ let localNames = { red: "红方", yellow: "黄方" };
 let lastGuestHb = 0;
 let lastHostStateAt = 0;
 let hbTimer = 0;
+/** 联机状态文案：连接中 / 等待好友 / 联机中 / 对方没动静… */
+let linkHint = "";
+let linkWarnShown = false;
+/** 从 ?room= 带进来的房间码 */
+let pendingRoom = null;
 /** @type {{ id: string, name: string, team: string, text: string, mine: boolean }[]} */
 let chatMessages = [];
 let chatSeq = 0;
@@ -140,8 +148,52 @@ function destroyNet(opts = {}) {
   net.oppName = "";
   lastGuestHb = 0;
   lastHostStateAt = 0;
+  linkHint = "";
+  linkWarnShown = false;
   clearChat();
   setChatVisible(false);
+}
+
+function setLinkHint(text) {
+  linkHint = text || "";
+  const el = $("#metaFill");
+  if (!el) return;
+  if (linkHint) el.textContent = linkHint;
+}
+
+function roomShareUrl(code) {
+  const u = new URL(location.href);
+  u.search = "";
+  u.hash = "";
+  u.searchParams.set("room", String(code || "").toUpperCase());
+  return u.toString();
+}
+
+function takePendingRoomFromUrl() {
+  try {
+    const u = new URL(location.href);
+    const room = String(u.searchParams.get("room") || "")
+      .trim()
+      .toUpperCase();
+    if (!/^[A-Z0-9]{6}$/.test(room)) return null;
+    u.searchParams.delete("room");
+    const next = `${u.pathname}${u.search}${u.hash}`;
+    history.replaceState({}, "", next || u.pathname);
+    return room;
+  } catch {
+    return null;
+  }
+}
+
+async function copyText(text, okToast) {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast(okToast || "已复制");
+    return true;
+  } catch {
+    showToast(text);
+    return false;
+  }
 }
 
 function clearChat() {
@@ -286,9 +338,20 @@ function recordOutcomeIfNeeded() {
   const winner = state.stats.winner;
   // 本地热座：当前昵称记在红方；联机按自己执子
   const myTeam = isOnline() ? net.myTeam : "red";
-  if (!winner) recordFinishedGame("draw");
-  else if (winner === myTeam) recordFinishedGame("win");
-  else recordFinishedGame("loss");
+  const oppTeam = myTeam === "red" ? "yellow" : "red";
+  let outcome = "draw";
+  if (winner === myTeam) outcome = "win";
+  else if (winner) outcome = "loss";
+  const oppName = isOnline()
+    ? net.oppName || (oppTeam === "yellow" ? "黄方" : "红方")
+    : localNames[oppTeam] || "对手";
+  recordFinishedGame(outcome, {
+    mode: isOnline() ? "online" : "local",
+    opp: oppName,
+    durationMs: state.stats.durationMs || 0,
+    escapesMe: state.escapes?.[myTeam] || 0,
+    escapesOpp: state.escapes?.[oppTeam] || 0,
+  });
 }
 
 function peerLeftSafe() {
@@ -297,12 +360,13 @@ function peerLeftSafe() {
   showOpponentLeft();
 }
 
-function showOpponentLeft() {
+function showOpponentLeft(reasonTitle) {
   clearHb();
   animating = false;
   // 未完成对局：不记战绩、不恢复
   statsRecorded = true; // 阻止后续误记
   const leftName = net.oppName || "对方";
+  const title = reasonTitle || "对方已退出";
   try {
     net.session?.destroy?.({ notify: false });
   } catch {
@@ -311,12 +375,14 @@ function showOpponentLeft() {
   net.session = null;
   net.role = null;
   net.guestJoined = false;
+  setChatVisible(false);
+  setLinkHint("");
 
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "abandoned";
   overlayEl.innerHTML = `
     <div class="card">
-      <h2>对方已退出</h2>
+      <h2>${title}</h2>
       <p class="sub">${leftName} 离开了房间。本局未完成，不计入战绩，也不会恢复进度。</p>
       <button class="primary" id="btnHome">回首页</button>
     </div>`;
@@ -332,33 +398,50 @@ function startHeartbeat() {
   clearHb();
   lastGuestHb = Date.now();
   lastHostStateAt = Date.now();
+  linkWarnShown = false;
   hbTimer = setInterval(() => {
     if (!isOnline()) return;
     if (state?.phase === "result" || state?.phase === "abandoned") return;
+
+    const silentMs =
+      net.role === "guest"
+        ? Date.now() - (lastHostStateAt || Date.now())
+        : net.guestJoined
+          ? Date.now() - (lastGuestHb || Date.now())
+          : 0;
+
     if (net.role === "guest" && net.session?.sendCommand) {
       net.session.sendCommand({
         type: "hb",
         at: Date.now(),
         name: net.myName,
       });
-      if (
-        lastHostStateAt &&
-        Date.now() - lastHostStateAt > 12000 &&
-        state?.phase !== "lobby"
-      ) {
-        showOpponentLeft();
-      }
     }
-    if (net.role === "host") {
-      publishState();
-      if (
-        net.guestJoined &&
-        lastGuestHb &&
-        Date.now() - lastGuestHb > 12000 &&
-        state?.phase !== "lobby"
-      ) {
-        showOpponentLeft();
+    if (net.role === "host") publishState();
+
+    // 仅对局中检测对方是否还在；文案用日常说法，不提「心跳」
+    if (state?.phase === "lobby") {
+      if (net.role === "host" && !net.guestJoined) {
+        setLinkHint("等待好友加入");
+      } else {
+        setLinkHint("联机正常");
       }
+      return;
+    }
+
+    if (silentMs > 12000) {
+      showOpponentLeft("对方好像断开了");
+      return;
+    }
+    if (silentMs > 7000) {
+      setLinkHint("对方好像没动静…");
+      if (!linkWarnShown) {
+        linkWarnShown = true;
+        showToast("对方好像没动静了");
+      }
+    } else {
+      linkWarnShown = false;
+      setLinkHint("联机中");
     }
   }, 2500);
 }
@@ -667,6 +750,7 @@ async function handleHostCommand(cmd) {
   if (net.role !== "host" || !state) return;
   if (cmd.type === "hb") {
     lastGuestHb = Date.now();
+    linkWarnShown = false;
     if (cmd.name) net.oppName = String(cmd.name).slice(0, 12);
     return;
   }
@@ -723,6 +807,10 @@ async function handleHostCommand(cmd) {
 async function applyGuestState(data) {
   if (net.role !== "guest") return;
   lastHostStateAt = Date.now();
+  linkWarnShown = false;
+  if (data.phase && data.phase !== "lobby" && data.phase !== "abandoned") {
+    setLinkHint("联机中");
+  }
   if (data.net?.hostName) net.oppName = data.net.hostName;
 
   if (data.phase === "lobby") {
@@ -903,11 +991,15 @@ function syncChrome() {
     $(`#time-${team}`).textContent = fmtTime(state.timeLeft?.[team] || 0);
   }
 
-  $("#metaFill").textContent = state.layoutMeta
-    ? `密度 ${(state.layoutMeta.fill * 100).toFixed(0)}% · 中立 ${state.layoutMeta.neutrals} · 障碍 ${state.layoutMeta.barriers}`
-    : isOnline()
-      ? "联机中"
-      : "";
+  if (linkHint) {
+    $("#metaFill").textContent = linkHint;
+  } else if (state.layoutMeta) {
+    $("#metaFill").textContent = `密度 ${(state.layoutMeta.fill * 100).toFixed(0)}% · 中立 ${state.layoutMeta.neutrals} · 障碍 ${state.layoutMeta.barriers}`;
+  } else if (isOnline()) {
+    $("#metaFill").textContent = "联机中";
+  } else {
+    $("#metaFill").textContent = "";
+  }
 }
 
 function syncUI() {
@@ -949,6 +1041,7 @@ function showMenu() {
         <button id="btnJoin">加入房间</button>
       </div>
       <div class="row">
+        <button id="btnRecords">战绩</button>
         <button id="btnMute">${Audio.isMuted() ? "开启声音" : "静音"}</button>
       </div>
     </div>`;
@@ -978,6 +1071,11 @@ function showMenu() {
     Audio.play("click");
     showJoin();
   };
+  $("#btnRecords").onclick = () => {
+    Audio.unlock();
+    Audio.play("click");
+    showRecords();
+  };
   $("#btnMute").onclick = () => {
     Audio.setMuted(!Audio.isMuted());
     Audio.play("click");
@@ -985,6 +1083,41 @@ function showMenu() {
   };
   syncChrome();
   renderBoard();
+}
+
+function showRecords(opts = {}) {
+  const onBack = opts.onBack || showMenu;
+  const profile = loadProfile();
+  const list = profile.history || [];
+  const rows = list.length
+    ? list
+        .map((h) => {
+          const tag = outcomeLabel(h.outcome);
+          const mode = h.mode === "online" ? "联机" : "本地";
+          const opp = h.opp || "对手";
+          const score = `${h.escapesMe}-${h.escapesOpp}`;
+          return `<li class="record-item ${h.outcome}">
+            <span class="record-tag">${tag}</span>
+            <span class="record-main">${mode} · vs ${escapeAttr(opp)} · 逃脱 ${score}</span>
+            <span class="record-meta">${formatRecordTime(h.at)} · ${formatDuration(h.durationMs)}</span>
+          </li>`;
+        })
+        .join("")
+    : `<li class="record-empty">还没有完整结束的对局</li>`;
+
+  overlayEl.hidden = false;
+  overlayEl.dataset.mode = "records";
+  overlayEl.innerHTML = `
+    <div class="card">
+      <h2>战绩</h2>
+      <p class="sub">${statsText(profile)}</p>
+      <ul class="record-list">${rows}</ul>
+      <button class="primary" id="btnBack">返回</button>
+    </div>`;
+  $("#btnBack").onclick = () => {
+    Audio.play("click");
+    onBack();
+  };
 }
 
 function showSeat() {
@@ -1069,16 +1202,20 @@ function showOnlineSeat() {
 async function startHostRoom() {
   net.myName = displayName();
   net.oppName = "";
+  setLinkHint("正在连接…");
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "lobby";
   overlayEl.innerHTML = `
     <div class="card">
       <h2>创建房间</h2>
-      <p class="sub" id="lobbyStatus">正在连接联机服务…</p>
+      <p class="sub" id="lobbyStatus">正在连接…</p>
       <p class="room-code" id="lobbyCode">······</p>
       <p class="meta">房主：${net.myName}（红方）</p>
       <div class="row">
-        <button class="primary" id="btnCopy" disabled>复制房间码</button>
+        <button class="primary" id="btnCopyLink" disabled>复制邀请链接</button>
+        <button id="btnCopy" disabled>复制房间码</button>
+      </div>
+      <div class="row">
         <button id="btnCancelLobby">取消</button>
       </div>
     </div>`;
@@ -1094,12 +1231,15 @@ async function startHostRoom() {
       onStatus: (t) => {
         const el = $("#lobbyStatus");
         if (el) el.textContent = t;
+        setLinkHint(t);
       },
       onPeerJoined: (msg) => {
         if (net.guestJoined) return;
         net.guestJoined = true;
         lastGuestHb = Date.now();
+        linkWarnShown = false;
         if (msg?.name) net.oppName = String(msg.name).slice(0, 12);
+        setLinkHint("好友已加入");
         Audio.play("turn");
         showToast(`${net.oppName || "好友"}已加入`, "yellow");
         showOnlineSeat();
@@ -1116,7 +1256,8 @@ async function startHostRoom() {
           peerLeftSafe();
           return;
         }
-        showToast(e.message || "联机错误");
+        setLinkHint("连接失败");
+        showToast(e.message || "连不上");
       },
     });
     net.role = "host";
@@ -1126,27 +1267,35 @@ async function startHostRoom() {
     net.guestJoined = false;
     clearChat();
     setChatVisible(true);
+    setLinkHint("等待好友加入");
     state = emptyLobbyState("等待好友加入…");
     const codeEl = $("#lobbyCode");
     const statusEl = $("#lobbyStatus");
     const copyBtn = $("#btnCopy");
+    const copyLinkBtn = $("#btnCopyLink");
+    const share = roomShareUrl(session.code);
     if (codeEl) codeEl.textContent = session.code;
-    if (statusEl) statusEl.textContent = "把房间码发给好友，等待加入…";
+    if (statusEl) {
+      statusEl.textContent = "已连上。把邀请链接或房间码发给好友吧。";
+    }
     if (copyBtn) {
       copyBtn.disabled = false;
       copyBtn.onclick = async () => {
-        try {
-          await navigator.clipboard.writeText(session.code);
-          showToast("房间码已复制");
-        } catch {
-          showToast(session.code);
-        }
         Audio.play("click");
+        await copyText(session.code, "房间码已复制");
+      };
+    }
+    if (copyLinkBtn) {
+      copyLinkBtn.disabled = false;
+      copyLinkBtn.onclick = async () => {
+        Audio.play("click");
+        await copyText(share, "邀请链接已复制");
       };
     }
     startHeartbeat();
     syncChrome();
   } catch (e) {
+    setLinkHint("");
     overlayEl.innerHTML = `
       <div class="card">
         <h2>创建失败</h2>
@@ -1157,20 +1306,26 @@ async function startHostRoom() {
   }
 }
 
-function showJoin() {
+function showJoin(prefillCode = "") {
+  const code0 = String(prefillCode || pendingRoom || "")
+    .trim()
+    .toUpperCase();
+  pendingRoom = null;
   overlayEl.hidden = false;
   overlayEl.dataset.mode = "join";
   overlayEl.innerHTML = `
     <div class="card">
       <h2>加入房间</h2>
       <p class="sub">输入好友的 6 位房间码（你将执黄方）</p>
-      <input id="joinCode" class="room-input" maxlength="6" placeholder="例如 A3K9MP" autocomplete="off" />
+      <input id="joinCode" class="room-input" maxlength="6" placeholder="例如 A3K9MP" autocomplete="off" value="${escapeAttr(code0)}" />
       <div class="row">
         <button class="primary" id="btnDoJoin">加入</button>
         <button id="btnBack">返回</button>
       </div>
-      <p class="meta" id="joinStatus"></p>
+      <p class="meta" id="joinStatus">${code0 ? "已填入邀请房间码，点加入即可" : ""}</p>
     </div>`;
+  const input = $("#joinCode");
+  if (input && code0) input.value = code0;
   $("#btnBack").onclick = () => {
     Audio.play("click");
     showMenu();
@@ -1183,13 +1338,15 @@ function showJoin() {
 
 async function doJoin(code) {
   const status = $("#joinStatus");
-  if (status) status.textContent = "连接中…";
+  if (status) status.textContent = "正在连接…";
+  setLinkHint("正在连接…");
   const myName = displayName();
   try {
     const session = await joinRoom(code, {
       playerName: myName,
       onStatus: (t) => {
         if (status) status.textContent = t;
+        setLinkHint(t);
       },
       onState: (data) => applyGuestState(data),
       onChat: (msg) => onNetChat(msg),
@@ -1200,6 +1357,7 @@ async function doJoin(code) {
           peerLeftSafe();
           return;
         }
+        setLinkHint("连接失败");
         showToast(e.message || "加入失败");
         destroyNet({ notify: false });
         showMenu();
@@ -1213,11 +1371,13 @@ async function doJoin(code) {
     net.myName = myName;
     clearChat();
     setChatVisible(true);
+    setLinkHint("已加入，等待开局");
     state = emptyLobbyState("已加入，等待房主选择先手…");
     startHeartbeat();
     showGuestWaiting();
     syncChrome();
   } catch (e) {
+    setLinkHint("");
     if (status) status.textContent = e.message || String(e);
   }
 }
@@ -1229,7 +1389,8 @@ function showGuestWaiting() {
     <div class="card">
       <h2>已加入房间</h2>
       <p class="room-code">${net.code || ""}</p>
-      <p class="sub">你是 <strong>${net.myName || "黄方"}</strong>（黄方）。等待房主选择先手并开始布置…</p>
+      <p class="sub" id="lobbyStatus">你是 <strong>${net.myName || "黄方"}</strong>（黄方）。等待房主选择先手并开始布置…</p>
+      <p class="meta">联机状态：正常</p>
       <button id="btnLeave">离开房间</button>
     </div>`;
   $("#btnLeave").onclick = () => {
@@ -1286,6 +1447,7 @@ function showResult() {
       <p class="meta">${statsText(profile)}</p>
       <div class="row">
         <button class="primary" id="btnAgain">再来一局</button>
+        <button id="btnRecords">战绩</button>
         <button id="btnHome">回首页</button>
       </div>
     </div>`;
@@ -1302,6 +1464,10 @@ function showResult() {
     } else {
       showSeat();
     }
+  };
+  $("#btnRecords").onclick = () => {
+    Audio.play("click");
+    showRecords({ onBack: () => showResult() });
   };
   $("#btnHome").onclick = () => {
     Audio.play("click");
@@ -1372,10 +1538,17 @@ function bindChrome() {
 }
 
 function main() {
+  pendingRoom = takePendingRoomFromUrl();
   state = createMatch();
   state.phase = "menu";
   bindChrome();
   showMenu();
+  if (pendingRoom) {
+    // 邀请链接：有昵称则直接进加入页并预填房间码
+    const name = loadProfile().name;
+    if (name) showJoin(pendingRoom);
+    else showToast("请先填写昵称，再加入房间");
+  }
   requestAnimationFrame(frame);
 }
 
