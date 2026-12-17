@@ -1287,7 +1287,7 @@ function showMenu() {
       <ul class="rules">
         <li>车只能沿长轴滑动，撞到障碍或其他车才停</li>
         <li>可动己方车，或对方<strong>刚动过</strong>之外的中立车</li>
-        <li>默认逃出 3 辆获胜；<strong>单回合</strong>超时即判负（可在房间设置改）</li>
+        <li>默认逃出 3 辆获胜；<strong>单回合</strong>超时即判负</li>
         <li>联机：房主红方，好友输入房间码加入（黄方）</li>
         <li>仅完整结束的对局计入战绩；中途退出不统计</li>
       </ul>
